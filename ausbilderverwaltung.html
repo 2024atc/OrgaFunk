@@ -1,0 +1,119 @@
+<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Mitgliederverwaltung · OrgaFunk</title>
+<style>*{box-sizing:border-box}body{margin:0;background:#000;color:#fff;font:16px Arial,sans-serif}header{display:flex;justify-content:space-between;align-items:center;padding:12px 16px}header img{height:70px;max-width:30%;object-fit:contain}main{max-width:950px;margin:20px auto;padding:16px}.card{background:#111;border:1px solid #333;border-radius:12px;padding:18px;margin:12px 0}h1{margin:0 0 10px}p{color:#bbb}.toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center}input,select{padding:10px;background:#050505;color:white;border:1px solid #555;border-radius:8px;font:inherit}input{flex:1;min-width:180px}button{cursor:pointer;border:0;border-radius:9px;padding:10px 14px;font:inherit;background:#fff;color:#000}button:disabled{opacity:.45;cursor:not-allowed}.danger{background:#8f2626;color:#fff}.secondary{background:#333;color:#fff}.item{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 0;border-top:1px solid #333;flex-wrap:wrap}.item small{display:block;color:#aaa;margin-top:5px;overflow-wrap:anywhere}.actions{display:flex;gap:8px}.error{color:#ff8585}dialog{background:#111;color:white;border:1px solid #555;border-radius:12px;width:min(95vw,500px)}dialog::backdrop{background:#000b}label{display:block;margin:12px 0 5px}dialog input,dialog select{width:100%}.home-btn{position:fixed!important;left:18px!important;bottom:18px!important;z-index:1000!important;width:48px!important;height:48px!important;border:0!important;border-radius:9999px!important;display:grid!important;place-items:center!important;background:#fff!important;color:#000!important;box-shadow:0 6px 18px rgba(0,0,0,.35)!important;cursor:pointer!important;padding:0!important;margin:0!important}.home-btn:hover{transform:translateY(-1px) scale(1.04)}.home-btn img{width:22px!important;height:22px!important;display:block!important;pointer-events:none}@media(max-width:600px){header img{height:42px}}</style>  <link rel="stylesheet" href="branding-layout.css">
+</head><body>
+<header><img src="branding/atc.png" alt="Advanced Tech Creations"><img src="branding/orgafunk.png" alt="Logo"><img src="branding/drakory.png" alt="Drakory"></header>
+<main><section class="card"><h1>👥 Mitgliederverwaltung</h1><p id="scope">Prüfe Berechtigung …</p><div class="toolbar"><input id="search" placeholder="Nach Name, Standort oder UID suchen" aria-label="Mitglieder suchen"><button id="refresh">Aktualisieren</button></div><p id="status" role="status"></p><div id="list"></div></section></main>
+<button type="button" class="home-btn" onclick="location.href='hauptseite.html'" aria-label="Zur Startseite" title="Zur Hauptseite"><img src="home.jpg" alt=""></button>
+<dialog id="editor"><form id="editForm"><h2>Profil bearbeiten</h2><p id="editUid"></p><label for="name">Anzeigename</label><input id="name" maxlength="120" required><label for="role">Rolle</label><select id="role"><option value="nutzer">Nutzer</option><option value="si-fu">Si-Fu</option><option value="admin">Admin</option></select><label for="school">Standort / Gruppe</label><select id="school"></select><p id="editNotice">Änderungen werden in Firestore gespeichert. Firebase Authentication bleibt unverändert.</p><div class="toolbar"><button type="button" class="secondary" id="cancel">Abbrechen</button><button type="submit" id="save">Speichern</button></div></form></dialog>
+<script src="https://www.gstatic.com/firebasejs/11.0.1/firebase-app-compat.js"></script><script src="https://www.gstatic.com/firebasejs/11.0.1/firebase-auth-compat.js"></script><script src="https://www.gstatic.com/firebasejs/11.0.1/firebase-firestore-compat.js"></script><script src="firebase-config.js"></script>
+<script>
+if(!firebase.apps.length) firebase.initializeApp(window.firebaseConfig);
+const auth=firebase.auth(),db=firebase.firestore(),$=id=>document.getElementById(id);
+let selfUid='',ctx={master:false,groupAdmin:false,base:'',groups:[],targets:[]},records=[],editing=null;
+const norm=s=>String(s||'').trim().toLowerCase();
+const normalizeRole=s=>{s=norm(s);if(['administrator','admins','adminstrator'].includes(s))return 'admin';if(['sifu','si fu'].includes(s))return 'si-fu';if(['trainer','coach'].includes(s))return 'nutzer';return s};
+const roleLabel=s=>({'admin':'Admin','si-fu':'Si-Fu','trainer':'Nutzer','nutzer':'Nutzer'})[norm(s)]||s;
+const split=v=>(Array.isArray(v)?v:String(v||'').split(/[,;\n]+/)).map(x=>String(x).trim()).filter(Boolean);
+function message(s,error=false){$('status').textContent=s;$('status').className=error?'error':''}
+function targetsFromGroup(doc){const d=doc.data()||{};return [doc.id,...split(d.School||d.school||d.schools)]}
+async function init(user){
+ selfUid=user.uid;const mine=await db.collection('rollen').doc(selfUid).get();
+ if(!mine.exists){message('Kein Rollenprofil vorhanden.',true);return}
+ const d=mine.data()||{},role=normalizeRole(d.role);
+ if(!['admin','si-fu'].includes(role)){message('Zugriff nur für Administratoren.',true);return}
+ ctx.base=String(d.school||'').trim();ctx.master=role==='admin'&&ctx.base==='MASTER';
+ if(!ctx.base){message('Keine Standortzuordnung vorhanden.',true);return}
+ if(ctx.master){
+  const qs=await db.collection('Schulen').doc('MASTER').collection('gruppen').get();
+  ctx.groups=qs.docs.map(doc=>({id:doc.id,targets:targetsFromGroup(doc)}));
+  ctx.targets=[...new Set(ctx.groups.flatMap(g=>g.targets))];
+  $('scope').textContent='MASTER · alle Gruppen und Standorte';
+ }else{
+  try{
+   const doc=await db.collection('Schulen').doc('MASTER').collection('gruppen').doc(ctx.base).get();
+   ctx.groupAdmin=doc.exists;
+   ctx.targets=doc.exists?targetsFromGroup(doc):[ctx.base];
+  }catch(e){if(e.code!=='permission-denied')throw e;ctx.targets=[ctx.base]}
+  $('scope').textContent=(ctx.groupAdmin?'Gruppe: ':'Standort: ')+ctx.base+' · eingeschränkte Profilrechte';
+ }
+ await load();
+}
+async function load(){
+ message('Lade Mitgliederprofile aus Firestore …');
+ try{
+  let docs=[];
+  if(ctx.master){const qs=await db.collection('rollen').get();docs=qs.docs}
+  else{
+   // Firestore-Regeln gestatten Nicht-MASTER nur das Lesen von Nutzerprofilen
+   // im eigenen Bereich. Deshalb keine globale, unzulässige Collection-Abfrage.
+   const targets=[...new Set(ctx.targets)];const byId=new Map();
+   for(const target of targets){
+    for(const role of ['nutzer','trainer']){
+     const qs=await db.collection('rollen').where('school','==',target).where('role','==',role).get();
+     qs.docs.forEach(d=>byId.set(d.id,d));
+    }
+   }
+   // Eigenes Profil ist unabhängig von der Rolle lesbar.
+   const own=await db.collection('rollen').doc(selfUid).get();if(own.exists)byId.set(own.id,own);
+   docs=[...byId.values()];
+  }
+  records=docs.map(doc=>({uid:doc.id,...doc.data()})).map(r=>({...r,displayName:r.anzeigename||'',role:r.role||'',school:r.school||''}));
+  records.sort((a,b)=>String(a.displayName||a.uid).localeCompare(String(b.displayName||b.uid),'de'));
+  render();message(records.length+' Profil(e) gefunden.'+(ctx.master?'':' Andere Administratorprofile sind durch die Firestore-Regeln nicht sichtbar.'));
+ }catch(e){records=[];render();message('Profile konnten nicht geladen werden: '+e.message+'. Firestore-Regeln prüfen.',true)}
+}
+function render(){
+ const list=$('list');list.replaceChildren();const q=norm($('search').value);let count=0;
+ for(const r of records){if(![r.displayName,r.uid,r.school,r.role].some(v=>norm(v).includes(q)))continue;count++;
+  const row=document.createElement('div');row.className='item';const info=document.createElement('div');
+  const title=document.createElement('strong');title.textContent=r.displayName||'Profil ohne Namen';
+  const meta=document.createElement('small');meta.textContent=[roleLabel(r.role),r.school||'–','UID: '+r.uid].join(' · ');info.append(title,meta);
+  const actions=document.createElement('div');actions.className='actions';
+  const edit=document.createElement('button');edit.textContent='✏️ Bearbeiten';edit.onclick=()=>openEdit(r);
+  const del=document.createElement('button');del.textContent='🗑️ Löschen';del.className='danger';del.disabled=!ctx.master||r.uid===selfUid||r.school==='MASTER';
+  del.title=!ctx.master?'Nur MASTER darf Profile löschen':r.uid===selfUid?'Eigenes Profil kann nicht gelöscht werden':'Firestore-Profil entfernen';del.onclick=()=>remove(r);
+  actions.append(edit,del);row.append(info,actions);list.append(row);
+ }
+ if(!count){const p=document.createElement('p');p.textContent='Keine passenden Profile.';list.append(p)}
+}
+function openEdit(r){
+ editing=r;$('editUid').textContent='UID: '+r.uid;$('name').value=r.displayName||'';
+ const role=$('role');role.value=normalizeRole(r.role);if(!['admin','si-fu','nutzer'].includes(role.value))role.value='nutzer';
+ role.disabled=!ctx.master||r.uid===selfUid;
+ const select=$('school');select.replaceChildren();
+ const targets=ctx.master?[...new Set([...ctx.targets,r.school])]:[r.school];
+ for(const s of targets.filter(Boolean)){select.add(new Option(s,s))}
+ select.value=r.school;select.disabled=!ctx.master||r.uid===selfUid;
+ $('name').disabled=!ctx.master&&r.uid!==selfUid;
+ $('save').disabled=!ctx.master&&r.uid!==selfUid;
+ $('editNotice').textContent=ctx.master?'MASTER kann Anzeigename, Rolle und Zuordnung ändern. Das Authentication-Konto bleibt unverändert.':r.uid===selfUid?'Du kannst nur deinen eigenen Anzeigenamen ändern.':'Deine aktuellen Firestore-Regeln erlauben keine Änderungen an fremden Profilen.';
+ $('editor').showModal();
+}
+$('cancel').onclick=()=>$('editor').close();
+$('editForm').onsubmit=async e=>{
+ e.preventDefault();if(!editing)return;
+ const uid=editing.uid,name=$('name').value.trim(),school=$('school').value;
+ if(!name){message('Bitte Anzeigenamen eingeben.',true);return}
+ if(!ctx.master&&uid!==selfUid){message('Keine Berechtigung zur Bearbeitung.',true);return}
+ if(ctx.master&&(!school||school==='MASTER'||!ctx.targets.includes(school))){message('Ungültige Zuordnung.',true);return}
+ const patch=ctx.master?{anzeigename:name,school,...(uid===selfUid?{}:{role:$('role').value})}:{anzeigename:name};
+ $('save').disabled=true;
+ try{
+  const ref=db.collection('rollen').doc(uid),snap=await ref.get();if(!snap.exists)throw Error('Profil existiert nicht mehr.');
+  if(ctx.master&&snap.data().school==='MASTER')throw Error('MASTER-Profil ist geschützt.');
+  await ref.update(patch);$('editor').close();await load();message('Profil erfolgreich aktualisiert.');
+ }catch(err){message('Speichern fehlgeschlagen: '+err.message,true)}finally{$('save').disabled=false}
+};
+async function remove(r){
+ if(!ctx.master||r.uid===selfUid||r.school==='MASTER')return;
+ if(!confirm('Profil „'+(r.displayName||r.uid)+'“ aus Firestore entfernen?\n\nDas Firebase-Authentication-Konto bleibt bestehen. Trainingsdaten bleiben erhalten.\n\nFortfahren?'))return;
+ try{
+  const ref=db.collection('rollen').doc(r.uid),snap=await ref.get();
+  if(!snap.exists||snap.data().school==='MASTER')throw Error('Profil ist nicht mehr verfügbar oder geschützt.');
+  await ref.delete();await load();message('Firestore-Profil entfernt. Das Authentication-Konto besteht weiterhin.');
+ }catch(e){message('Löschen fehlgeschlagen: '+e.message,true)}
+}
+$('search').addEventListener('input',render);$('refresh').onclick=load;
+auth.onAuthStateChanged(user=>{if(!user){location.href='index.html';return}init(user).catch(e=>message('Fehler: '+e.message,true))});
+</script>  <script src="branding-layout.js"></script>
+</body></html>

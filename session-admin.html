@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Anwesenheitserfassung – Verwaltung</title>
+  <style>
+    :root {
+      --bg:#000; --card:#111; --border:#333; --text:#fff; --muted:#bbb;
+      --ok:#4ade80; --warn:#facc15; --err:#f87171;
+    }
+    * { box-sizing: border-box; }
+    body{margin:0;background:var(--bg);color:var(--text);font-family:Arial,Helvetica,sans-serif;}
+    .wrap{max-width:1100px;margin:0 auto;padding:16px;}
+    h1{margin:12px 0 8px;}
+    .badge{display:inline-flex;align-items:center;gap:8px;padding:6px 10px;
+           border:1px solid var(--border);border-radius:999px;font-size:12px;color:var(--muted)}
+
+    .grid{display:grid;grid-template-columns: 1.1fr 1.4fr; gap:16px;}
+    @media (max-width: 960px){ .grid{grid-template-columns:1fr} }
+
+    .card{background:var(--card);border:1px solid var(--border);
+          border-radius:12px;padding:16px;}
+    label{display:block;margin:8px 0 4px}
+    input,select{width:100%;padding:10px;border:1px solid var(--border);
+                 border-radius:10px;background:#000;color:var(--text)}
+    button{background:#fff;color:#000;border:none;border-radius:10px;
+           padding:10px 14px;font-weight:bold;cursor:pointer}
+    button.ghost{background:transparent;border:1px solid var(--border);color:var(--muted)}
+    button[disabled]{opacity:.6;cursor:not-allowed}
+    .row{display:flex;gap:12px;flex-wrap:wrap}
+    .row>div{flex:1;min-width:200px}
+    .pill{display:inline-flex;gap:6px;align-items:center;padding:8px 12px;
+          border:1px solid var(--border);border-radius:999px;font-size:14px;
+          color:var(--text);background:#0b0b0b}
+    .mono{font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;}
+
+    /* Smartphone-Scanner */
+    .scan-panel{border:1px solid var(--border);padding:12px;border-radius:12px;background:#0b0b0b}
+    #reader{width:100%;overflow:hidden;border-radius:10px}
+    #reader video{max-width:100%}
+
+    table{width:100%;border-collapse:collapse;margin-top:8px}
+    th,td{padding:8px;border-bottom:1px solid #222;text-align:left}
+    tr.sel{background:#0e0e0e}
+    .delete-checkin-btn{background:transparent;color:var(--err);border:1px solid #6b2929;padding:7px 10px;font-size:13px}
+    .delete-checkin-btn:hover{background:#331616}
+    .delete-checkin-btn:focus-visible{outline:2px solid #fff;outline-offset:2px}
+    .muted{color:var(--muted)}
+    .status{margin-left:8px;font-size:14px}
+    .ok{color:var(--ok)} .warn{color:var(--warn)} .err{color:var(--err)}
+
+    /* ===== Ergänzungen: Header & Home-Button & QR-Payload ausblenden ===== */
+    .header{
+      display:flex;justify-content:space-between;align-items:center;
+      padding:12px 16px;gap:12px;border-bottom:1px solid var(--border);
+    }
+    .header img{height:80px;width:auto;object-fit:contain;}
+    @media(max-width:750px){.header img{height:44px;}}
+    @media(max-width:480px){.header img{height:40px;}}
+
+    .home-btn{
+      position:fixed; left:18px; bottom:18px;
+      border:none; background:#fff; color:#000;
+      border-radius:50%; padding:10px; cursor:pointer;
+      box-shadow:0 2px 6px rgba(0,0,0,.35);
+      z-index:1000;
+    }
+    .home-btn img{ width:32px; height:32px; display:block; }
+
+
+  </style>
+  <link rel="stylesheet" href="branding-layout.css">
+</head>
+<body>
+
+<!-- ===== Ergänzung: Header mit 3 Logos ===== -->
+<div class="header" id="header">
+  <img id="logo-left" src="branding/atc.png" alt="Logo links">
+  <img id="logo-center" src="branding/orgafunk.png" alt="Logo Mitte">
+  <img id="logo-right" src="branding/drakory.png" alt="Logo rechts">
+</div>
+
+<div class="wrap">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+    <h1>Anwesenheitserfassung – Verwaltung</h1>
+    <div class="badge">Rolle: <span id="roleText">–</span></div>
+  </div>
+
+  <div class="grid">
+    <!-- Linke Spalte -->
+    <div class="card">
+      <h3>Neuen Termin anlegen</h3>
+      <div class="row">
+        <div>
+          <label for="dt">Datum & Uhrzeit</label>
+          <input type="datetime-local" id="dt" required>
+        </div>
+        <div>
+          <label>Standort / Zuordnung</label>
+          <div id="schoolPill" class="pill">–</div>
+          <input type="hidden" id="school">
+        </div>
+      </div>
+      <label for="topic">Thema</label>
+      <input type="text" id="topic" placeholder="z. B. Übungsdienst, Training oder Versammlung" required>
+      <div style="margin-top:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <button id="createBtn">Termin anlegen</button>
+        <span id="status" class="status muted">Bereit</span>
+      </div>
+
+      <hr style="border-color:#222;margin:16px 0">
+
+      <h3>Bestehende Termine</h3>
+      <div class="row" style="align-items:center">
+        <div>
+          <label>Standort</label>
+          <div id="listSchoolPill" class="pill">–</div>
+        </div>
+        <div>
+          <label for="filterRange">Zeitraum</label>
+          <select id="filterRange">
+            <option value="upcoming">Kommende</option>
+            <option value="past">Vergangene</option>
+            <option value="all">Alle</option>
+          </select>
+        </div>
+        <div style="min-width:120px">
+          <button id="reloadBtn" class="ghost">Aktualisieren</button>
+        </div>
+      </div>
+
+      <table aria-label="Terminliste">
+        <thead><tr><th>Datum</th><th>Thema</th><th>Standort</th><th>Status</th></tr></thead>
+        <tbody id="sessionsTbody"></tbody>
+      </table>
+      <div class="muted" id="listInfo" style="margin-top:6px">0 Termine</div>
+    </div>
+
+    <!-- Rechte Spalte -->
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+        <div class="pill">Ausgewählte ID: <span id="sidLabel" class="mono">–</span></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button id="openBtn" class="ghost" disabled>Check-in öffnen</button>
+          <button id="closeBtn" class="ghost" disabled>Check-in schließen</button>
+          <button id="scanBtn" class="ghost" disabled>Kamera starten</button>
+          <button id="stopScanBtn" class="ghost" disabled>Kamera stoppen</button>
+          <button id="deleteBtn" style="background:#f33;color:#fff" disabled>Löschen</button>
+        </div>
+      </div>
+
+      <div class="scan-panel" style="margin-top:12px">
+        <p class="muted" style="margin:0 0 10px">Wähle einen Termin und öffne den Check-in. Scanne anschließend die persönlichen OF1-Codes der Mitglieder.</p>
+        <div id="reader" style="max-width:460px;margin:auto"></div>
+        <div id="scanStatus" role="status" aria-live="polite" class="status muted" style="margin:12px 0">Scanner bereit.</div>
+        <label for="scannerInput">Handscanner / manuelle QR-Eingabe</label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><input id="scannerInput" style="flex:1;min-width:180px" autocomplete="off" placeholder="OF1-Code scannen oder einfügen"><button id="submitScanBtn" class="ghost" disabled>Erfassen</button></div>
+      </div>
+
+      <hr style="border-color:#222;margin:16px 0">
+
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+        <h3>Anwesenheiten (Live)</h3>
+        <div id="count" class="muted">0 Teilnehmende</div>
+      </div>
+
+      <!-- NEU: Manuelle Eintragung -->
+      <div style="margin-top:12px;padding:12px;border:1px solid var(--border);border-radius:10px;background:#0b0b0b">
+        <h4 style="margin:0 0 8px">Teilnehmer manuell eintragen</h4>
+        <div class="row">
+          <div>
+            <label for="manualName">Name</label>
+            <input type="text" id="manualName" placeholder="Vor- und Nachname">
+          </div>
+          <div>
+            <label for="manualEmail">E-Mail (optional)</label>
+            <input type="email" id="manualEmail" placeholder="E-Mail-Adresse">
+          </div>
+        </div>
+        <div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <button id="manualAddBtn" class="ghost" disabled>Teilnehmer hinzufügen</button>
+          <span id="manualStatus" class="status muted">–</span>
+        </div>
+      </div>
+
+      <table aria-label="Anwesenheitsliste">
+        <thead><tr><th>Name</th><th>Gruppe</th><th>Standort</th><th>Uhrzeit</th><th>Aktion</th></tr></thead>
+        <tbody id="list"></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<!-- Home-Button (identisch wie auf den anderen Seiten) -->
+<button class="home-btn" onclick="location.href='hauptseite.html'">
+  <img src="home.jpg" alt="Home">
+</button>
+
+<!-- Firebase -->
+<script src="https://www.gstatic.com/firebasejs/11.0.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/11.0.1/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/11.0.1/firebase-firestore-compat.js"></script>
+<script src="firebase-config.js"></script>
+<script src="schullogos.js"></script>
+<script src="attendance-shared.js"></script>
+
+<!-- Kamera-Scanner: Bibliothek wird erst bei Bedarf geladen. -->
+<!-- Header-Logo-Logik (nutzt attendance-shared / Session; kein MASTER-Text) -->
+
+
+<!-- Hauptlogik -->
+<script>
+(async function(){
+  const {auth,db,getUserRole} = window._att || {};
+  if (!auth || !db) { alert('Firebase nicht initialisiert.'); location.replace('index.html'); return; }
+  const user = await new Promise(resolve => auth.onAuthStateChanged(resolve));
+  if (!user) { location.replace('index.html'); return; }
+  const $ = id => document.getElementById(id);
+  const statusEl=$('status'), scanStatus=$('scanStatus'), sidLabel=$('sidLabel');
+  const activeSchool = (sessionStorage.getItem('activeSchool') || sessionStorage.getItem('school') || '').trim();
+  const activeGroup = (sessionStorage.getItem('activeOrganisation') || '').trim();
+  if (!activeSchool || activeSchool.toUpperCase()==='MASTER') {
+    alert('Bitte auf der Hauptseite zuerst einen konkreten Standort oder eine Gruppe auswählen.');
+    location.replace('hauptseite.html'); return;
+  }
+  let role = await getUserRole();
+  $('roleText').textContent = role || '–';
+  if (!['admin','si-fu'].includes(String(role).toLowerCase())) {
+    alert('Keine Berechtigung.'); location.replace('hauptseite.html'); return;
+  }
+  $('school').value=activeSchool;
+  $('schoolPill').textContent=activeSchool;
+  $('listSchoolPill').textContent=activeSchool;
+  function setStatus(msg,kind='muted'){statusEl.className='status '+kind;statusEl.textContent=msg;}
+  function setScanStatus(msg,kind='muted'){scanStatus.className='status '+kind;scanStatus.textContent=msg;}
+  function norm(v){return String(v||'').trim().normalize('NFC').toLocaleLowerCase('de-DE');}
+  function identityKey(d){return [d.anzeigename,d.gruppe,d.standort].map(norm).join('\u001f');}
+  function scopeMatches(data){
+    const group=norm(data.gruppe), site=norm(data.standort);
+    if (!group || !site) return false;
+    if (activeSchool.includes('__')) {
+      const [g,...parts]=activeSchool.split('__');
+      return group===norm(g) && site===norm(parts.join('__'));
+    }
+    // Bei einer Gruppenansicht nur Mitglieder dieser Gruppe akzeptieren.
+    if (norm(activeSchool)===group) return true;
+    // Bei alten Standortkennungen die aktuelle Organisationswahl verwenden.
+    return !!activeGroup && group===norm(activeGroup) && site===norm(activeSchool);
+  }
+  function decodeOF1(raw){
+    const value=String(raw||'').trim();
+    if (!/^OF1\.[A-Za-z0-9_-]+$/.test(value) || value.length>4096) throw Error('Kein gültiger OrgaFunk-Mitgliedscode (OF1).');
+    const part=value.slice(4).replace(/-/g,'+').replace(/_/g,'/');
+    const binary=atob(part.padEnd(Math.ceil(part.length/4)*4,'='));
+    const bytes=Uint8Array.from(binary,c=>c.charCodeAt(0));
+    const data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+    if (!data || typeof data!=='object' || Array.isArray(data)) throw Error('Ungültiger QR-Inhalt.');
+    const obj={anzeigename:data.anzeigename,gruppe:data.gruppe,standort:data.standort};
+    for (const k of Object.keys(obj)) {
+      if (typeof obj[k]!=='string' || !obj[k].trim() || obj[k].length>150) throw Error('Mitgliedscode enthält unvollständige Angaben.');
+      obj[k]=obj[k].trim();
+    }
+    return obj;
+  }
+  async function stableId(identity){
+    const bytes=new TextEncoder().encode(identityKey(identity));
+    const digest=await crypto.subtle.digest('SHA-256',bytes);
+    return 'of1_'+Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('');
+  }
+  let selected=null, unsubscribe=null, currentCheckins=[], camera=null, scanning=false, busy=false, lastScan='', lastScanAt=0;
+  function selectedId(){return selected?.id||null;}
+  function updateButtons(){
+    const has=!!selected, opened=!!selected?.data?.open;
+    $('openBtn').disabled=!has||opened;
+    $('closeBtn').disabled=!has||!opened;
+    $('scanBtn').disabled=!has||!opened||scanning;
+    $('stopScanBtn').disabled=!scanning;
+    $('submitScanBtn').disabled=!has||!opened;
+    $('manualAddBtn').disabled=!has||!opened;
+    $('deleteBtn').disabled=!has;
+  }
+  function attachLiveList(id){
+    if (unsubscribe) {unsubscribe();unsubscribe=null;}
+    currentCheckins=[];
+    $('list').replaceChildren();$('count').textContent='0 Teilnehmende';
+    if (!id) return;
+    unsubscribe=db.collection('sessions').doc(id).collection('checkins')
+      .orderBy('checkedAt','desc').onSnapshot(snap=>{
+        currentCheckins=snap.docs.map(d=>({id:d.id,...d.data()}));
+        $('list').replaceChildren();
+        for (const entry of currentCheckins){
+          const tr=document.createElement('tr');
+          const ts=entry.checkedAt?.toDate?.();
+          for (const val of [entry.displayName||'–',entry.gruppe||'–',entry.standort||'–',ts?ts.toLocaleString('de-DE'):'–']){
+            const td=document.createElement('td');td.textContent=val;tr.appendChild(td);
+          }
+           // Einzelne Anwesenheit entfernen (nicht den gesamten Termin löschen).
+           const actionCell=document.createElement('td');
+           const removeBtn=document.createElement('button');
+           removeBtn.type='button';
+           removeBtn.className='delete-checkin-btn';
+           removeBtn.textContent='Löschen';
+           removeBtn.title='Anwesenheit von '+(entry.displayName||'Teilnehmer')+' entfernen';
+           removeBtn.setAttribute('aria-label',removeBtn.title);
+           removeBtn.addEventListener('click',async()=>{
+             const sessionId=selectedId();
+             if(!sessionId||!entry.id)return;
+             const name=entry.displayName||'diesen Teilnehmer';
+             if(!confirm('Anwesenheit von „'+name+'“ wirklich aus diesem Termin löschen?'))return;
+             removeBtn.disabled=true;
+             try{
+               await db.collection('sessions').doc(sessionId).collection('checkins').doc(entry.id).delete();
+               setScanStatus('Anwesenheit von '+name+' gelöscht. Erneute Erfassung ist möglich.','ok');
+             }catch(err){
+               setScanStatus('Teilnehmer konnte nicht gelöscht werden: '+err.message,'err');
+               removeBtn.disabled=false;
+             }
+           });
+           actionCell.appendChild(removeBtn);
+           tr.appendChild(actionCell);
+          $('list').appendChild(tr);
+        }
+        $('count').textContent=currentCheckins.length+' Teilnehmende';
+      },err=>setScanStatus('Anwesenheiten konnten nicht geladen werden: '+err.message,'err'));
+  }
+  async function selectSession(id,data,tr){
+    if (selectedId()!==id) await stopCamera();
+    selected=id?{id,data}:null;
+    sidLabel.textContent=id||'–';
+    document.querySelectorAll('#sessionsTbody tr.sel').forEach(x=>x.classList.remove('sel'));
+    tr?.classList.add('sel');
+    attachLiveList(id);updateButtons();
+    setScanStatus(id?'Termin ausgewählt. Check-in öffnen und Scanner starten.':'Bitte Termin auswählen.');
+  }
+  function renderSessions(rows){
+    $('sessionsTbody').replaceChildren();
+    if (!rows.length){
+      const tr=document.createElement('tr'),td=document.createElement('td');td.colSpan=4;td.textContent='Keine Termine gefunden.';tr.appendChild(td);$('sessionsTbody').appendChild(tr);
+    }
+    for (const item of rows){
+      const tr=document.createElement('tr');tr.dataset.id=item.id;tr.style.cursor='pointer';
+      const d=item.data.date?.toDate?.();
+      for (const val of [d?d.toLocaleString('de-DE'):'–',item.data.topic||'–',item.data.school||'–',item.data.open?'offen':'geschlossen']){
+        const td=document.createElement('td');td.textContent=val;tr.appendChild(td);
+      }
+      tr.onclick=()=>selectSession(item.id,item.data,tr);
+      $('sessionsTbody').appendChild(tr);
+    }
+    $('listInfo').textContent=rows.length+' Termin(e)';
+  }
+  async function loadSessions(preselect){
+    $('listInfo').textContent='Lade Termine …';
+    try{
+      const snap=await db.collection('sessions').where('school','==',activeSchool).get();
+      let rows=snap.docs.map(d=>({id:d.id,data:d.data()}));
+      const now=Date.now(),time=x=>x.data.date?.toMillis?.()||0;
+      if ($('filterRange').value==='upcoming') rows=rows.filter(x=>time(x)>=now);
+      if ($('filterRange').value==='past') rows=rows.filter(x=>time(x)<now);
+      rows.sort((a,b)=>time(b)-time(a));
+      const keep=preselect||selectedId();
+      renderSessions(rows);
+      const chosen=rows.find(x=>x.id===keep);
+      if (chosen) await selectSession(chosen.id,chosen.data,$('sessionsTbody').querySelector('[data-id="'+chosen.id+'"]'));
+      else await selectSession(null,null,null);
+    }catch(err){setStatus('Termine konnten nicht geladen werden: '+err.message,'err');$('listInfo').textContent='Fehler';}
+  }
+  $('reloadBtn').onclick=()=>loadSessions();
+  $('filterRange').onchange=()=>loadSessions();
+  $('createBtn').onclick=async()=>{
+    const date=$('dt').value,topic=$('topic').value.trim();
+    if (!date||!topic){alert('Bitte Datum und Bezeichnung angeben.');return;}
+    $('createBtn').disabled=true;
+    try{
+      const ref=await db.collection('sessions').add({
+        createdBy:user.uid,createdAt:firebase.firestore.FieldValue.serverTimestamp(),
+        date:firebase.firestore.Timestamp.fromDate(new Date(date)),topic,school:activeSchool,open:false,qrNonce:''
+      });
+      $('filterRange').value='all';
+      await loadSessions(ref.id);setStatus('Termin angelegt.','ok');
+    }catch(err){setStatus('Termin konnte nicht angelegt werden: '+err.message,'err');}
+    finally{$('createBtn').disabled=false;}
+  };
+  $('openBtn').onclick=async()=>{
+    if (!selectedId())return;
+    try{await db.collection('sessions').doc(selectedId()).update({open:true});selected.data.open=true;updateButtons();setStatus('Check-in geöffnet.','ok');}
+    catch(err){setStatus('Check-in konnte nicht geöffnet werden: '+err.message,'err');}
+  };
+  $('closeBtn').onclick=async()=>{
+    if (!selectedId())return;
+    await stopCamera();
+    try{await db.collection('sessions').doc(selectedId()).update({open:false});selected.data.open=false;updateButtons();setStatus('Check-in geschlossen.','ok');}
+    catch(err){setStatus('Check-in konnte nicht geschlossen werden: '+err.message,'err');}
+  };
+  async function loadScannerLibrary(){
+    if (window.Html5Qrcode) return;
+    for (const url of ['./vendor/html5-qrcode/html5-qrcode.min.js','https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js']){
+      try{await new Promise((resolve,reject)=>{
+        const el=document.createElement('script');el.src=url;el.onload=resolve;el.onerror=reject;document.head.appendChild(el);
+      });if(window.Html5Qrcode)return;}catch(err){console.warn('Scanner-Bibliothek:',err);}
+    }
+    throw Error('Scanner-Bibliothek konnte nicht geladen werden. Internetverbindung prüfen.');
+  }
+  async function stopCamera(){
+    scanning=false;
+    if (camera){try{await camera.stop();}catch{}try{await camera.clear();}catch{}camera=null;}
+    updateButtons();
+  }
+  $('scanBtn').onclick=async()=>{
+    if (!selected?.data?.open) return;
+    if (!window.isSecureContext){setScanStatus('Die Kamera benötigt HTTPS (oder localhost).','err');return;}
+    try{
+      setScanStatus('Kamera wird gestartet …');
+      await loadScannerLibrary();
+      camera=new Html5Qrcode('reader',{verbose:false});
+      await camera.start({facingMode:'environment'},{fps:10,qrbox:{width:240,height:240}},value=>{void registerScan(value);},()=>{});
+      scanning=true;updateButtons();setScanStatus('Kamera aktiv. QR-Codes sind nicht fälschungssicher; Identität bei Bedarf prüfen.','ok');
+    }catch(err){setScanStatus('Kamera konnte nicht gestartet werden: '+err.message,'err');await stopCamera();}
+  };
+  $('stopScanBtn').onclick=async()=>{await stopCamera();setScanStatus('Kamera gestoppt.');};
+  async function registerScan(value){
+    if (busy||!selected?.data?.open) return;
+    const now=Date.now();if(value===lastScan&&now-lastScanAt<2200)return;
+    busy=true;lastScan=value;lastScanAt=now;
+    try{
+      const member=decodeOF1(value);
+      if (!scopeMatches(member))throw Error('Mitglied gehört nicht zur ausgewählten Gruppe / zum Standort.');
+      if (currentCheckins.some(c=>norm(c.displayName)===norm(member.anzeigename)&&norm(c.gruppe)===norm(member.gruppe)&&norm(c.standort)===norm(member.standort))){
+        setScanStatus(member.anzeigename+' ist bereits eingetragen.','warn');return;
+      }
+      const sid=selectedId(),id=await stableId(member);
+      const ref=db.collection('sessions').doc(sid).collection('checkins').doc(id);
+      const result=await db.runTransaction(async tx=>{
+        const existing=await tx.get(ref);
+        if(existing.exists)return false;
+        tx.set(ref,{displayName:member.anzeigename,gruppe:member.gruppe,standort:member.standort,
+          checkedAt:firebase.firestore.FieldValue.serverTimestamp(),source:'member-qr'});
+        return true;
+      });
+      setScanStatus(result?'✓ '+member.anzeigename+' erfasst. Nächster QR-Code!':member.anzeigename+' ist bereits eingetragen.',result?'ok':'warn');
+      if(result&&navigator.vibrate)navigator.vibrate(90);
+    }catch(err){setScanStatus(err.message||String(err),'err');}
+    finally{busy=false;}
+  }
+  $('submitScanBtn').onclick=async()=>{const v=$('scannerInput').value.trim();if(v)await registerScan(v);$('scannerInput').value='';$('scannerInput').focus();};
+  $('scannerInput').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();$('submitScanBtn').click();}});
+  $('manualAddBtn').onclick=async()=>{
+    if(!selected?.data?.open)return;
+    const name=$('manualName').value.trim(),email=$('manualEmail').value.trim();
+    if(!name){setScanStatus('Bitte einen Namen eingeben.','warn');return;}
+    $('manualAddBtn').disabled=true;
+    try{
+      await db.collection('sessions').doc(selectedId()).collection('checkins').add({
+        displayName:name,email,gruppe:activeGroup||activeSchool,standort:activeSchool,
+        checkedAt:firebase.firestore.FieldValue.serverTimestamp(),source:'manual'
+      });
+      $('manualName').value='';$('manualEmail').value='';
+      $('manualStatus').textContent='Teilnehmer eingetragen.';setScanStatus(name+' manuell erfasst.','ok');
+    }catch(err){$('manualStatus').textContent='Fehler: '+err.message;}
+    finally{updateButtons();}
+  };
+  $('deleteBtn').onclick=async()=>{
+    const id=selectedId();if(!id||!confirm('Termin und alle Anwesenheiten wirklich löschen?'))return;
+    await stopCamera();
+    try{
+      const ref=db.collection('sessions').doc(id);
+      // In Chargen löschen, damit die Firestore-Batchgrenze nicht überschritten wird.
+      while(true){
+        const docs=await ref.collection('checkins').limit(400).get();
+        if(docs.empty)break;
+        const batch=db.batch();docs.forEach(d=>batch.delete(d.ref));await batch.commit();
+      }
+      await ref.delete();await loadSessions();setStatus('Termin gelöscht.','ok');
+    }catch(err){setStatus('Löschen fehlgeschlagen: '+err.message,'err');}
+  };
+  window.addEventListener('pagehide',()=>{void stopCamera();if(unsubscribe)unsubscribe();});
+  await loadSessions();
+})();
+</script>
+  <script src="branding-layout.js"></script>
+</body>
+</html>
