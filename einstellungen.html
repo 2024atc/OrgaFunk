@@ -146,15 +146,15 @@
         <button id="toggleGroupUsers" class="chev-btn" type="button" aria-controls="groupUsersBody" aria-expanded="false" title="Aufklappen"><span class="chev" aria-hidden="true">▼</span></button>
       </div>
       <div id="groupUsersBody" class="collapsible-body" hidden>
-        <p class="hint">Der Benutzer erhält eine Einladung an seine E-Mail-Adresse. Nach Annahme gilt die Mitgliedschaft für <strong>alle Standorte</strong> der ausgewählten Organisation, auch für künftig angelegte.</p>
+        <p class="hint">Nach Annahme gilt die Mitgliedschaft für <strong>alle Standorte</strong> der ausgewählten Organisation, auch für künftig angelegte.</p>
         <p class="hint">Aktive Organisation: <strong id="groupUsersGroupLabel">–</strong></p>
         <div class="section-row"><label for="groupUserEmail">E-Mail-Adresse</label>
-          <input id="groupUserEmail" type="email" autocomplete="email" placeholder="name@beispiel.de" /></div>
+          <input id="groupUserEmail" type="email" autocomplete="email" maxlength="254" placeholder="name@beispiel.de" /></div>
         <div class="section-row"><label for="groupUserRole">Berechtigung</label>
           <select id="groupUserRole"><option value="nutzer">Nutzer – alle Standorte</option><option value="admin">Admin – alle Standorte verwalten</option></select>
           <button id="addGroupUserBtn" type="button">Nutzer hinzufügen</button></div>
         <p id="groupUserStatus" class="hint" role="status"></p>
-        <p class="hint">Bestehende Mitgliedschaften in anderen Organisationen werden nicht verändert. Die Einladung wird in OrgaFunk gespeichert, aber nicht automatisch als E-Mail verschickt. Der Benutzer findet sie unter „Meine Organisationen“. Für die sichere Annahme muss seine E-Mail-Adresse bestätigt sein.</p>
+        <p class="hint">Bestehende Mitgliedschaften in anderen Organisationen werden nicht verändert. Nach dem Erstellen kannst du die Einladung in deinem E-Mail-Programm öffnen und versenden.</p>
       </div>
     </div><div class="card" id="functionsAdmin" style="display:none;">
       <div class="card-head"><h3>3. Funktionsverwaltung</h3>
@@ -185,9 +185,9 @@
 <div class="card" id="siteUsersAdmin" style="display:none;">
   <div class="card-head"><h3>1. Nutzer zum Standort hinzufügen</h3><button id="toggleSiteUsers" class="chev-btn" type="button" aria-controls="siteUsersBody" aria-expanded="false" title="Aufklappen"><span class="chev">▼</span></button></div>
   <div id="siteUsersBody" class="collapsible-body" hidden>
-    <p class="hint">Einladung an ein bestehendes OrgaFunk-Konto. Der Zugriff gilt <strong>nur für den ausgewählten Standort</strong>, nicht für die gesamte Organisation. Die E-Mail-Adresse muss beim Empfänger bestätigt sein.</p>
+    <p class="hint">Einladung an ein bestehendes OrgaFunk-Konto. Der Zugriff gilt <strong>nur für den ausgewählten Standort</strong>, nicht für die gesamte Organisation.</p>
     <p class="hint">Ausgewählter Standort: <strong id="siteUsersSiteLabel">–</strong></p>
-    <div class="section-row"><label for="siteUserEmail">E-Mail-Adresse</label><input id="siteUserEmail" type="email" autocomplete="email" placeholder="name@beispiel.de"></div>
+    <div class="section-row"><label for="siteUserEmail">E-Mail-Adresse</label><input id="siteUserEmail" type="email" autocomplete="email" maxlength="254" placeholder="name@beispiel.de"></div>
     <div class="section-row"><label for="siteUserRole">Berechtigung</label><select id="siteUserRole"><option value="nutzer">Nutzer – nur dieser Standort</option><option value="admin">Admin – nur dieser Standort</option></select><button id="addSiteUserBtn" type="button">Einladung erstellen</button></div>
     <p id="siteUserStatus" class="hint" role="status"></p>
     <p class="hint">Wichtig: Eine angenommene Standort-Einladung ersetzt eine vorhandene Mitgliedschaft in derselben Organisation. Bei bisher gruppenweitem Zugriff würde sich der Zugriff auf diesen Standort beschränken. Dies wird vor Annahme angezeigt.</p>
@@ -789,42 +789,67 @@ if(schools.some(s=>s.toLowerCase()===key.toLowerCase())) throw new Error('Stando
         clearDirty();chooseSite(siteSel.value);
       };
       document.getElementById('reloadGroupsBtn').onclick=loadAuthorizedGroups;
-      document.getElementById('addGroupUserBtn').onclick=async()=>{
-        const statusEl=document.getElementById('groupUserStatus');
-        const email=document.getElementById('groupUserEmail').value.trim().toLowerCase();
-        const role=document.getElementById('groupUserRole').value;
-        if(!manageGroup){statusEl.textContent='Bitte zuerst eine Organisation auswählen.';return;}
-        if(!/^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/.test(email)){statusEl.textContent='Bitte eine gültige E-Mail-Adresse eingeben.';return;}
-        if(!['admin','nutzer'].includes(role))return;
-        if(email===String(user.email||'').toLowerCase()){statusEl.textContent='Die eigene Rolle kann hier nicht geändert werden.';return;}
-        if(!confirm('Einladung für '+email+' als '+role+' zu '+manageGroup+' anlegen?'))return;
-        const btn=document.getElementById('addGroupUserBtn');btn.disabled=true;
-        try{
-          const ref=db.collection('organisationEinladungen').doc(email).collection('organisationen').doc(manageGroup);
-          await ref.set({email:email,role:role,scope:'gruppe',school:manageGroup,invitedBy:user.uid});
-          statusEl.textContent='Einladung gespeichert. Der Benutzer kann sie unter „Meine Organisationen“ annehmen. Es wurde keine E-Mail automatisch versendet.';
-          document.getElementById('groupUserEmail').value='';
-        }catch(e){statusEl.textContent='Einladung fehlgeschlagen: '+e.message;console.error(e);}
-        finally{btn.disabled=false;}
-      };
-      document.getElementById('addSiteUserBtn').onclick=async()=>{
-        const statusEl=document.getElementById('siteUserStatus');
-        const email=document.getElementById('siteUserEmail').value.trim().toLowerCase();
-        const role=document.getElementById('siteUserRole').value;
-        const site=siteSel.value;
-        if(!manageGroup||!site||!siteList.includes(site)){statusEl.textContent='Bitte zuerst Organisation und Standort auswählen.';return;}
-        if(!/^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/.test(email)){statusEl.textContent='Bitte eine gültige E-Mail-Adresse eingeben.';return;}
-        if(!['admin','nutzer'].includes(role))return;
-        if(email===String(user.email||'').trim().toLowerCase()){statusEl.textContent='Die eigene Rolle kann hier nicht geändert werden.';return;}
-        if(!confirm('Einladung für '+email+' als '+role+' NUR für Standort '+site+' in '+manageGroup+' anlegen? Eine vorhandene offene Einladung zu dieser Organisation wird ersetzt.'))return;
-        const btn=document.getElementById('addSiteUserBtn');btn.disabled=true;
-        try{
-          await db.collection('organisationEinladungen').doc(email).collection('organisationen').doc(manageGroup).set({email,role,scope:'standort',school:site,invitedBy:user.uid});
-          statusEl.textContent='Standort-Einladung gespeichert. Der Benutzer kann sie unter „Meine Organisationen“ annehmen. Es wird keine E-Mail versendet.';
-          document.getElementById('siteUserEmail').value='';
-        }catch(e){statusEl.textContent='Einladung fehlgeschlagen: '+e.message;console.error(e);}
-        finally{btn.disabled=false;}
-      };
+      async function inviteByEmail(prefix, scope) {
+        const input = document.getElementById(prefix + 'UserEmail');
+        const status = document.getElementById(prefix + 'UserStatus');
+        const role = document.getElementById(prefix + 'UserRole').value;
+        const button = document.getElementById(scope === 'gruppe' ? 'addGroupUserBtn' : 'addSiteUserBtn');
+        const email = input.value.trim().toLowerCase();
+        const group = manageGroup;
+        const school = scope === 'gruppe' ? group : siteSel.value;
+        if (!group || !school || (scope === 'standort' && !siteList.includes(school))) {
+          status.textContent = 'Bitte zuerst die passende Organisation und Zuordnung auswählen.';
+          return;
+        }
+        if (!/^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/.test(email) || email.length > 254) {
+          status.textContent = 'Bitte eine gültige E-Mail-Adresse eingeben.';
+          return;
+        }
+        if (!['admin','nutzer'].includes(role) || email === (user.email || '').toLowerCase()) {
+          status.textContent = 'Bitte wähle eine gültige Rolle und ein anderes Konto.';
+          return;
+        }
+        button.disabled = true;
+        status.textContent = 'Erstelle Einladung …';
+        try {
+          const code = Array.from(crypto.getRandomValues(new Uint8Array(24)), byte => byte.toString(16).padStart(2, '0')).join('');
+          const pending = db.collection('einladungsPostfach').doc(email).collection('offen').doc();
+          const createdAt = firebase.firestore.FieldValue.serverTimestamp();
+          const batch = db.batch();
+          batch.set(db.collection('einladungsLinks').doc(code), {
+            email, group, scope, school, role, invitedBy: user.uid, createdAt, noticeId: pending.id
+          });
+          batch.set(pending, { active: true, createdAt, invitedBy: user.uid, group, code, scope, school, role });
+          await batch.commit();
+          const url = new URL('meine-organisationen.html', location.href);
+          url.hash = 'einladung=' + code;
+          const link = document.createElement('a');
+          link.href = 'mailto:' + encodeURIComponent(email) + '?subject=' + encodeURIComponent('Deine OrgaFunk-Einladung') +
+            '&body=' + encodeURIComponent('Hier kannst du deine Einladung zu ' + group + ' innerhalb von sieben Tagen annehmen:\n' + url.href);
+          link.textContent = 'Einladung per E-Mail öffnen';
+          const copy = document.createElement('button');
+          copy.type = 'button';
+          copy.textContent = 'Link kopieren';
+          const urlField = document.createElement('input');
+          urlField.type = 'text';
+          urlField.value = url.href;
+          urlField.readOnly = true;
+          urlField.hidden = true;
+          urlField.setAttribute('aria-label', 'Einladungslink');
+          copy.onclick = async () => {
+            try { await navigator.clipboard.writeText(url.href); copy.textContent = 'Link kopiert'; }
+            catch { urlField.hidden = false; urlField.focus(); urlField.select(); }
+          };
+          status.replaceChildren('Einladung für ' + email + ' erstellt und im OrgaFunk-Postfach hinterlegt. E-Mail-Versand: ', link, ' ', copy, urlField);
+          input.value = '';
+        } catch (error) {
+          status.textContent = 'Einladung fehlgeschlagen: ' + error.message;
+        } finally {
+          button.disabled = false;
+        }
+      }
+      document.getElementById('addGroupUserBtn').onclick = () => inviteByEmail('group', 'gruppe');
+      document.getElementById('addSiteUserBtn').onclick = () => inviteByEmail('site', 'standort');
       document.getElementById('addSchoolBtn').onclick=async()=>{
         if(!manageGroup)return;
         const input=document.getElementById('newSchoolInput');

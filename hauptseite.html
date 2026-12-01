@@ -183,6 +183,7 @@
   </nav>
 
   <div class="content" id="app" style="display:none">
+    <div id="pendingInviteNotice" role="status" hidden style="padding:14px 18px;margin:12px 0;border:1px solid #e6a14a;border-radius:10px;background:#172534;color:#fff"><span data-invite-summary></span> <a style="color:#9edfff" href="meine-organisationen.html">Zu deinen Einladungen</a></div>
     <div class="top-actions">
       <label id="orgafunkOrganisationWrap" style="display:none;align-items:center;gap:8px;color:#fff">Organisation:
         <select id="orgafunkOrganisationSelect" aria-label="Aktive Organisation" style="background:#10283b;color:white;border:1px solid #46718a;border-radius:8px;padding:8px"></select>
@@ -234,6 +235,7 @@
 <script src="https://www.gstatic.com/firebasejs/11.0.1/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/11.0.1/firebase-firestore-compat.js"></script>
 <script src="firebase-config.js"></script>
+<script src="einladungs-hinweis.js"></script>
 <script src="schullogos.js"></script>
 
 <script>
@@ -648,6 +650,7 @@ function showSchoolChooser(list, upper, baseSchool, active){
 auth.onAuthStateChanged(async user=>{
   if(!user){location.replace('index.html');return;}
   document.getElementById('app').style.display='block';
+  watchInviteNotice(db,user,document.getElementById('pendingInviteNotice'));
   quickInit(user.uid);
 
   // Anzeigenamen aus Authentication nur einmalig übernehmen, wenn Firestore noch keinen Namen hat.

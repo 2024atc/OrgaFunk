@@ -266,6 +266,7 @@
       setMsg("Erstelle Benutzer…", true);
 
       const secondaryName = "secondary-" + Date.now();
+      let createdAccount = false;
       let secondaryApp = null;
 
       try {
@@ -276,9 +277,15 @@
         // 1) Nutzer anlegen
         const cred = await secAuth.createUserWithEmailAndPassword(email, pass);
         const newUid = cred.user.uid;
+        createdAccount = true;
 
-        // 2) Rollen-Dokument setzen: school = gewählte Gruppe ODER Standort
-        await db.collection("rollen").doc(newUid).set({ role, school: chosen, anzeigename: displayName });
+        const membership = db.collection('mitgliedschaften').doc(newUid)
+          .collection('organisationen').doc(selectedGroup.id);
+        const scope = chosen === selectedGroup.id ? 'gruppe' : 'standort';
+        const batch = db.batch();
+        batch.set(db.collection('rollen').doc(newUid), { role, school: chosen, anzeigename: displayName });
+        batch.set(membership, { role, scope, school: chosen });
+        await batch.commit();
 
         // 3) Erfolg
         setMsg("✅ Nutzer registriert (Auth + Firestore).", true);
@@ -294,12 +301,12 @@
       } catch (err) {
         console.error(err);
         let human = "Registrierung fehlgeschlagen.";
-        if (err.code === "permission-denied") human = "Das Rollenprofil konnte wegen fehlender Firestore-Berechtigung nicht angelegt werden.";
+        if (err.code === "permission-denied") human = "Firestore hat die Rollen- und Organisationszuordnung abgelehnt.";
         else if (err.code === "auth/email-already-in-use") human = "Diese E-Mail wird bereits verwendet.";
         else if (err.code === "auth/invalid-email")   human = "E-Mail-Adresse ist ungültig.";
         else if (err.code === "auth/weak-password")   human = "Passwort ist zu schwach.";
         else if (String(err).includes("Permission"))  human = "Keine Berechtigung (Regeln prüfen).";
-        setMsg("❌ " + human + (err.code === "permission-denied" ? " Das Auth-Konto könnte bereits erstellt worden sein; bitte vor erneutem Versuch die Rollen-Regeln prüfen." : ""));
+        setMsg("❌ " + human + (createdAccount ? " Das Auth-Konto wurde bereits angelegt. Prüfe seine Zuordnung vor einem weiteren Registrierungsversuch." : ""));
       } finally {
         if (secondaryApp) { await secondaryApp.delete().catch(()=>{}); }
         btn.disabled = false;

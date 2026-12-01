@@ -33,10 +33,9 @@ form.addEventListener('submit',async e=>{
  try{
   await auth.setPersistence(firebase.auth.Auth.Persistence.SESSION);
   const result=await auth.createUserWithEmailAndPassword(email,pass);
-  let profileSaved=true,mailSent=true;
+  let profileSaved=true;
   try{await result.user.updateProfile({displayName:name});}catch(err){profileSaved=false;console.error('Anzeigename:',err);}
-  try{await result.user.sendEmailVerification();}catch(err){mailSent=false;console.error('E-Mail-Bestätigung:',err);}
-  show('Dein OrgaFunk-Konto wurde erstellt. '+(profileSaved?'':'Der Anzeigename konnte nicht gespeichert werden. ')+(mailSent?'Bitte bestätige deine E-Mail-Adresse über den Link in deinem Postfach.':'Die Bestätigungs-E-Mail konnte nicht gesendet werden. Bitte fordere sie später erneut an.')+' Anschließend kann dich dein Administrator mit dieser E-Mail-Adresse einladen. Nach der Anmeldung findest du Einladungen unter „Meine Organisationen“.');
+  show('Dein OrgaFunk-Konto wurde erstellt. '+(profileSaved?'':'Der Anzeigename konnte nicht gespeichert werden. ')+' Wenn du einen Einladungslink erhalten hast, öffne ihn jetzt, um beizutreten.');
   form.querySelectorAll('input').forEach(x=>x.disabled=true);
   btn.textContent='Konto erstellt';
  }catch(err){const messages={'auth/email-already-in-use':'Für diese E-Mail-Adresse existiert bereits ein Konto. Bitte melde dich an.','auth/weak-password':'Das Passwort ist zu schwach.','auth/invalid-email':'Die E-Mail-Adresse ist ungültig.'};show(messages[err.code]||('Registrierung fehlgeschlagen: '+(err.message||'Unbekannter Fehler')));btn.disabled=false;}

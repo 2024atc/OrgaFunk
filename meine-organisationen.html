@@ -8,11 +8,17 @@ body{background:#071522;color:#e8f5ff;font:16px Arial,sans-serif;margin:0;min-he
 .home-btn:hover{transform:translateY(-1px) scale(1.04);box-shadow:0 8px 22px rgba(0,0,0,.45)}
 .home-btn:active{transform:translateY(0) scale(.98);box-shadow:0 4px 14px rgba(0,0,0,.3)}
 .home-btn img{width:22px;height:22px;display:block;pointer-events:none}
-</style></head><body><button class="home-btn" type="button" onclick="location.href='hauptseite.html'" aria-label="Zur Startseite"><img src="home.jpg" alt=""></button><header><img src="branding/atc.png" alt="ATC"><img src="branding/orgafunk.png" alt="OrgaFunk"><img src="branding/drakory.png" alt="Drakory"></header><main><div class="card"><h1>Meine Organisationsmitgliedschaften</h1><p>Hier siehst du deine bereits gespeicherten Mitgliedschaften. Deine Mitgliedschaften und aktuellen Rollen. Angenommene Einladungen können eine bestehende Rolle ersetzen.</p><div id="status" role="status">Lade …</div><div id="list"></div><h2>Einladungen</h2><p>Einladungen können nur mit bestätigter E-Mail-Adresse angenommen werden.</p><div id="inviteList"></div><button id="createLegacy" hidden>Fehlendes Grundprofil ergänzen</button><p id="legacyHelp"></p><button id="migrate" hidden>Bestehende Gruppenzuordnung übernehmen</button><p><a href="hauptseite.html">Zur Hauptseite</a> · <a href="weitere-organisation-erstellen.html">Weitere Organisation erstellen</a></p></div></main><footer>OrgaFunk – Advanced Tech Creations</footer>
-<script src="https://www.gstatic.com/firebasejs/11.0.1/firebase-app-compat.js"></script><script src="https://www.gstatic.com/firebasejs/11.0.1/firebase-auth-compat.js"></script><script src="https://www.gstatic.com/firebasejs/11.0.1/firebase-firestore-compat.js"></script><script src="firebase-config.js"></script><script>
+</style></head><body><button class="home-btn" type="button" onclick="location.href='hauptseite.html'" aria-label="Zur Startseite"><img src="home.jpg" alt=""></button><header><img src="branding/atc.png" alt="ATC"><img src="branding/orgafunk.png" alt="OrgaFunk"><img src="branding/drakory.png" alt="Drakory"></header><main><div class="card"><h1>Meine Organisationsmitgliedschaften</h1><p>Hier siehst du deine bereits gespeicherten Mitgliedschaften. Deine Mitgliedschaften und aktuellen Rollen. Angenommene Einladungen können eine bestehende Rolle ersetzen.</p><div id="status" role="status">Lade …</div><div id="list"></div><h2>Einladungen</h2><p>Offene Einladungen erscheinen hier automatisch. Du kannst sie direkt annehmen oder ablehnen.</p><div id="inviteList"></div><p id="pendingInviteNotice" hidden><span data-invite-summary></span> Du kannst die Einladung unten direkt bearbeiten.</p><button id="createLegacy" hidden>Fehlendes Grundprofil ergänzen</button><p id="legacyHelp"></p><button id="migrate" hidden>Bestehende Gruppenzuordnung übernehmen</button><p><a href="hauptseite.html">Zur Hauptseite</a> · <a href="weitere-organisation-erstellen.html">Weitere Organisation erstellen</a></p></div></main><footer>OrgaFunk – Advanced Tech Creations</footer>
+<script src="https://www.gstatic.com/firebasejs/11.0.1/firebase-app-compat.js"></script><script src="https://www.gstatic.com/firebasejs/11.0.1/firebase-auth-compat.js"></script><script src="https://www.gstatic.com/firebasejs/11.0.1/firebase-firestore-compat.js"></script><script src="firebase-config.js"></script><script src="einladungs-hinweis.js"></script><script>
 'use strict';if(!firebase.apps.length)firebase.initializeApp(window.firebaseConfig);
 const auth=firebase.auth(),db=firebase.firestore(),statusEl=document.getElementById('status'),listEl=document.getElementById('list'),migrateBtn=document.getElementById('migrate');
 let current=null,legacy=null;
+const pendingKey='orgafunkPendingInvite';
+const linkCode=new URLSearchParams(location.hash.slice(1)).get('einladung');
+if (/^[0-9a-f]{48}$/.test(linkCode || '')) {
+  sessionStorage.setItem(pendingKey, linkCode);
+  history.replaceState(null, '', location.pathname + location.search);
+}
 const allowed=['admin','si-fu','trainer','nutzer'];
 function message(t){statusEl.textContent=t;}
 function item(g,d){const el=document.createElement('div');el.className='item';const name=document.createElement('strong');name.textContent=g;const details=document.createElement('div');details.textContent='Rolle: '+(d.role||'–')+' · Bereich: '+(d.scope||'–')+' · Zuordnung: '+(d.school||'–');el.append(name,details);listEl.append(el);}
@@ -28,30 +34,81 @@ else message('Deine bisherige Zuordnung ist möglicherweise standortgebunden. Si
 }else if(!legacy)message('Kein bisheriges Rollenprofil vorhanden.');else message('Deine bisherige Rolle kann nicht automatisch übernommen werden.');
 if(m.empty){const e=document.createElement('p');e.textContent='Noch keine neuen Mitgliedschaften gespeichert.';listEl.append(e);}
 }catch(e){console.error(e);message('Laden fehlgeschlagen: '+(e.message||e));}}
+function finishLinkNotice(batch, invitation, code) {
+  if (!invitation.noticeId) return;
+  const notice = db.collection('einladungsPostfach').doc(invitation.email)
+    .collection('offen').doc(invitation.noticeId);
+  batch.update(notice, {active:false, usedCode:code});
+}
+
 async function loadInvites(){
 const target=document.getElementById('inviteList');target.replaceChildren();
 if(!current)return;
 try{
-await current.reload();await current.getIdToken(true);
-if(!current.emailVerified){target.textContent='Bitte bestätige zuerst deine E-Mail-Adresse, um Einladungen sicher zuzuordnen.';return;}
-const email=String(current.email||'').trim().toLowerCase();
-const q=await db.collection('organisationEinladungen').doc(email).collection('organisationen').get();
-if(q.empty){target.textContent='Keine offenen Einladungen vorhanden.';return;}
-for(const doc of q.docs){
+const uidInvites = await db.collection('kontoEinladungen').doc(current.uid).collection('organisationen').get();
+const invitations = new Map(uidInvites.docs.map(doc => [doc.id, {doc, byUid:true}]));
+// Neue Einladungen aus dem persönlichen E-Mail-Postfach ohne Link anzeigen.
+// Die eigentlichen Einladungsdaten bleiben im durch einen Zufallscode geschützten Dokument.
+const emailForInbox = String(current.email || '').trim().toLowerCase();
+if (emailForInbox) {
+  try {
+    const inbox = await db.collection('einladungsPostfach').doc(emailForInbox).collection('offen').where('active','==',true).get();
+    for (const notice of inbox.docs) {
+      const n = notice.data();
+      if (!/^[0-9a-f]{48}$/.test(n.code || '')) continue; // ältere Einladungen ohne Code benötigen den bisherigen Link
+      if (n.createdAt?.toMillis && Date.now()-n.createdAt.toMillis() > 7*86400000) continue;
+      try {
+        const invitation = await db.collection('einladungsLinks').doc(n.code).get();
+        if (!invitation.exists) continue;
+        const data = invitation.data();
+        if (String(data.email||'').trim().toLowerCase() !== emailForInbox || data.group !== n.group) continue;
+        invitations.set(data.group, {doc:invitation, code:n.code});
+      } catch(e) { console.warn('Einladung konnte nicht geladen werden:',e); }
+    }
+  } catch(e) { console.warn('Einladungspostfach konnte nicht geladen werden:',e); }
+}
+
+const email = String(current.email || '').trim().toLowerCase();
+const code = sessionStorage.getItem(pendingKey);
+if (/^[0-9a-f]{48}$/.test(code || '')) {
+  try {
+    const doc = await db.collection('einladungsLinks').doc(code).get();
+    if (doc.exists) invitations.set(doc.data().group, {doc, code});
+    else sessionStorage.removeItem(pendingKey);
+  } catch {
+    const info=document.createElement('p');
+    info.textContent='Der Einladungslink ist abgelaufen, wurde bereits verwendet oder gehört zu einer anderen E-Mail-Adresse.';
+    const clear=document.createElement('button');
+    clear.textContent='Link aus dieser Sitzung entfernen';
+    clear.onclick=()=>{sessionStorage.removeItem(pendingKey);loadInvites();};
+    target.append(info,clear);
+  }
+}
+if (email && current.emailVerified) {
+  try {
+    const oldInvites = await db.collection('organisationEinladungen').doc(email).collection('organisationen').get();
+    for (const doc of oldInvites.docs) if (!invitations.has(doc.id)) invitations.set(doc.id, {doc, byUid:false});
+  } catch (error) {
+    console.warn('Ältere Einladungen konnten nicht geladen werden:', error);
+  }
+}
+if(!invitations.size)return;
+for(const {doc, byUid, code} of invitations.values()){
+const group=code?doc.data().group:doc.id;
 const d=doc.data(), row=document.createElement('div');row.className='item';
-const membership=db.collection('mitgliedschaften').doc(current.uid).collection('organisationen').doc(doc.id);
+const membership=db.collection('mitgliedschaften').doc(current.uid).collection('organisationen').doc(group);
 const existing=await membership.get();
 const old=existing.exists?existing.data():null;
 const invitedScope=d.scope==='standort'?'standort':'gruppe';
-const invitedSchool=invitedScope==='standort'?d.school:doc.id;
+const invitedSchool=invitedScope==='standort'?d.school:group;
 const same=!!old&&old.role===d.role&&old.scope===invitedScope&&old.school===invitedSchool;
 const roleName=r=>r==='admin'?'Administrator':r==='nutzer'?'Nutzer':String(r||'unbekannt');
-const label=document.createElement('div');label.textContent=doc.id+' · Einladung als '+roleName(d.role)+' · '+(invitedScope==='gruppe'?'Zugriff auf alle Standorte':'Nur Standort: '+invitedSchool);
+const label=document.createElement('div');label.textContent=group+' · Einladung als '+roleName(d.role)+' · '+(invitedScope==='gruppe'?'Zugriff auf alle Standorte':'Nur Standort: '+invitedSchool);
 const hint=document.createElement('p');
 if(same){hint.textContent='Du bist bereits Mitglied dieser Organisation mit genau diesen Berechtigungen. Es ist keine Änderung notwendig.';}
 else if(old){hint.textContent='Du bist bereits Mitglied (aktuell: '+roleName(old.role)+', Bereich: '+(old.scope||'unbekannt')+'). Wenn du annimmst, wird deine bisherige Zuordnung durch '+roleName(d.role)+' mit Zugriff auf '+(invitedScope==='gruppe'?'alle Standorte':'Standort '+invitedSchool)+' ersetzt.';}
 else{hint.textContent='Du bist noch kein Mitglied dieser Organisation. Durch Annahme erhältst du die angegebene Rolle.';}
-const inviteRef=db.collection('organisationEinladungen').doc(email).collection('organisationen').doc(doc.id);
+const inviteRef=doc.ref;
 const btn=document.createElement('button');btn.textContent=same?'Bereits Mitglied':old?'Rollenänderung annehmen':'Einladung annehmen';btn.disabled=same;
 const reject=document.createElement('button');reject.textContent=same?'Einladung entfernen':'Einladung ablehnen';reject.className='reject-btn';
 btn.onclick=async()=>{
@@ -63,21 +120,38 @@ try{
 const roleRef=db.collection('rollen').doc(current.uid);
 const existingRole=await roleRef.get();
 const batch=db.batch();
-batch.set(membership,{role:d.role,scope:invitedScope,school:invitedSchool});
+const assignment={role:d.role,scope:invitedScope,school:invitedSchool};
+if (code) assignment.inviteCode=code;
+batch.set(membership,assignment);
 if(!existingRole.exists){
   const displayName=String(current.displayName||current.email?.split('@')[0]||'OrgaFunk Nutzer').trim().slice(0,80);
-  batch.set(roleRef,{anzeigename:displayName.length>=2?displayName:'OrgaFunk Nutzer',role:d.role,school:invitedSchool});
+  const profile={anzeigename:displayName.length>=2?displayName:'OrgaFunk Nutzer',role:d.role,school:invitedSchool};
+  if (byUid || code) profile.inviteGroup=group;
+  if (code) profile.inviteCode=code;
+  batch.set(roleRef,profile);
 }
+if (byUid || code) batch.delete(inviteRef);
+if (code) finishLinkNotice(batch,d,code);
 await batch.commit();
-// Einladung erst nach erfolgreicher Mitgliedschaft entfernen.
-await inviteRef.delete();
+if (!byUid && !code) await inviteRef.delete();
+if (code) sessionStorage.removeItem(pendingKey);
 await refresh();await loadInvites();message(old?'Rolle erfolgreich aktualisiert. Bitte die Hauptseite neu laden.':'Einladung angenommen. Bitte die Hauptseite neu laden.');
 }catch(e){message('Annahme fehlgeschlagen: '+e.message);btn.disabled=false;reject.disabled=false;}
 };
 reject.onclick=async()=>{
-if(!confirm('Möchtest du die Einladung zur Organisation „'+doc.id+'“ wirklich '+(same?'entfernen':'ablehnen')+'? Deine bestehende Rolle bleibt unverändert.'))return;
+if(!confirm('Möchtest du die Einladung zur Organisation „'+group+'“ wirklich '+(same?'entfernen':'ablehnen')+'? Deine bestehende Rolle bleibt unverändert.'))return;
 btn.disabled=true;reject.disabled=true;
-try{await inviteRef.delete();await loadInvites();message('Einladung entfernt. Bestehende Berechtigungen bleiben unverändert.');}
+try{
+if (code) {
+  const batch=db.batch();
+  batch.delete(inviteRef);
+  finishLinkNotice(batch,d,code);
+  await batch.commit();
+  sessionStorage.removeItem(pendingKey);
+} else {
+  await inviteRef.delete();
+}
+await loadInvites();message('Einladung entfernt. Bestehende Berechtigungen bleiben unverändert.');}
 catch(e){message('Ablehnen fehlgeschlagen: '+e.message);btn.disabled=same;reject.disabled=false;}
 };
 const actions=document.createElement('div');actions.className='invite-actions';actions.append(btn,reject);
@@ -102,5 +176,5 @@ createLegacyBtn.onclick=async()=>{
  finally{createLegacyBtn.disabled=false;}
 };
 migrateBtn.onclick=async()=>{if(!current||!legacy)return;const g=legacy.school;migrateBtn.disabled=true;try{await db.collection('mitgliedschaften').doc(current.uid).collection('organisationen').doc(g).set({role:legacy.role,scope:'gruppe',school:g});await refresh();}catch(e){console.error(e);message('Übernahme nicht möglich: '+(e.message||e));}finally{migrateBtn.disabled=false;}};
-auth.onAuthStateChanged(u=>{current=u;if(!u){message('Bitte zuerst anmelden.');return;}refresh();loadInvites();});
+auth.onAuthStateChanged(u=>{current=u;if(!u){if(sessionStorage.getItem(pendingKey)){location.replace('index.html');return;}message('Bitte zuerst anmelden.');return;}watchInviteNotice(db,u,document.getElementById('pendingInviteNotice'));refresh();loadInvites();});
 </script><script src="branding-layout.js"></script></body></html>

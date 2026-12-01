@@ -147,7 +147,7 @@
       <p>Wähle, wie du OrgaFunk nutzen möchtest:</p>
       <div class="registration-choices">
         <div class="registration-choice"><strong>Eigene Organisation gründen</strong><p>Erstelle ein neues Benutzerkonto und registriere anschließend deine eigene Organisation mit einem ersten Standort.</p><a class="new-org-link" href="organisation-registrieren.html">Konto und Organisation erstellen</a></div>
-        <div class="registration-choice"><strong>Einer bestehenden Organisation beitreten</strong><p>Erstelle nur dein persönliches OrgaFunk-Konto. Ein Administrator kann dich anschließend per E-Mail-Adresse zu seiner Organisation einladen.</p><a class="new-org-link" href="profil-registrieren.html">Nur Benutzerprofil erstellen</a></div>
+        <div class="registration-choice"><strong>Einer bestehenden Organisation beitreten</strong><p>Erstelle nur dein persönliches OrgaFunk-Konto. Ein Administrator kann dich anschließend über deine E-Mail-Adresse zu seiner Organisation einladen.</p><a class="new-org-link" href="profil-registrieren.html">Nur Benutzerprofil erstellen</a></div>
       </div>
     </section>
 
@@ -185,15 +185,15 @@
             sessionStorage.setItem("role", role);
             sessionStorage.setItem("school", school);
             sessionStorage.setItem("loggedInUser", user.email || "");
-            location.href = "hauptseite.html";
+            location.href = sessionStorage.getItem("orgafunkPendingInvite") ? "meine-organisationen.html" : "hauptseite.html";
           }).catch(()=>{
             sessionStorage.setItem("role","user");
             sessionStorage.setItem("school","");
             sessionStorage.setItem("loggedInUser", user.email || "");
-            location.href = "hauptseite.html";
+            location.href = sessionStorage.getItem("orgafunkPendingInvite") ? "meine-organisationen.html" : "hauptseite.html";
           });
         } else {
-          location.href = "hauptseite.html";
+          location.href = sessionStorage.getItem("orgafunkPendingInvite") ? "meine-organisationen.html" : "hauptseite.html";
         }
       }
     });
@@ -241,7 +241,7 @@
         sessionStorage.setItem("school", school);
 
         msg("Erfolgreich angemeldet.", true);
-        setTimeout(()=> location.href = "hauptseite.html", 300);
+        setTimeout(()=> location.href = sessionStorage.getItem("orgafunkPendingInvite") ? "meine-organisationen.html" : "hauptseite.html", 300);
 
       } catch (err) {
         console.error("[Login Fehler]", err);
