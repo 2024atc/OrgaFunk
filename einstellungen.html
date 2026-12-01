@@ -154,7 +154,7 @@
           <select id="groupUserRole"><option value="nutzer">Nutzer – alle Standorte</option><option value="admin">Admin – alle Standorte verwalten</option></select>
           <button id="addGroupUserBtn" type="button">Nutzer hinzufügen</button></div>
         <p id="groupUserStatus" class="hint" role="status"></p>
-        <p class="hint">Bestehende Mitgliedschaften in anderen Organisationen werden nicht verändert. Nach dem Erstellen kannst du die Einladung in deinem E-Mail-Programm öffnen und versenden.</p>
+        <p class="hint">Bestehende Mitgliedschaften in anderen Organisationen werden nicht verändert. Nach dem Erstellen kannst du den Einladungslink kopieren und weitergeben.</p>
       </div>
     </div><div class="card" id="functionsAdmin" style="display:none;">
       <div class="card-head"><h3>3. Funktionsverwaltung</h3>
@@ -823,10 +823,6 @@ if(schools.some(s=>s.toLowerCase()===key.toLowerCase())) throw new Error('Stando
           await batch.commit();
           const url = new URL('meine-organisationen.html', location.href);
           url.hash = 'einladung=' + code;
-          const link = document.createElement('a');
-          link.href = 'mailto:' + encodeURIComponent(email) + '?subject=' + encodeURIComponent('Deine OrgaFunk-Einladung') +
-            '&body=' + encodeURIComponent('Hier kannst du deine Einladung zu ' + group + ' innerhalb von sieben Tagen annehmen:\n' + url.href);
-          link.textContent = 'Einladung per E-Mail öffnen';
           const copy = document.createElement('button');
           copy.type = 'button';
           copy.textContent = 'Link kopieren';
@@ -840,7 +836,7 @@ if(schools.some(s=>s.toLowerCase()===key.toLowerCase())) throw new Error('Stando
             try { await navigator.clipboard.writeText(url.href); copy.textContent = 'Link kopiert'; }
             catch { urlField.hidden = false; urlField.focus(); urlField.select(); }
           };
-          status.replaceChildren('Einladung für ' + email + ' erstellt und im OrgaFunk-Postfach hinterlegt. E-Mail-Versand: ', link, ' ', copy, urlField);
+          status.replaceChildren('Einladung erstellt. ', copy, urlField);
           input.value = '';
         } catch (error) {
           status.textContent = 'Einladung fehlgeschlagen: ' + error.message;
