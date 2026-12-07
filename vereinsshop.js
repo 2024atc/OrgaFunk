@@ -10,6 +10,9 @@ const variants = byId('variants');
 const scopeSelect = byId('scope');
 const maxVariants = 20;
 const maxNoteLength = 200;
+const maxImageLength = 160000;
+const maxInputImageBytes = 20 * 1024 * 1024;
+const supportedImageTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const newCategoryValue = '__new_category__';
 const defaultCategories = ['Bekleidung', 'Zubehör'];
 const euro = new Intl.NumberFormat('de-DE', {style: 'currency', currency: 'EUR'});
@@ -23,6 +26,9 @@ let products = new Map();
 let cart = [];
 let editing = null;
 let saving = false;
+let uploadedImage = '';
+let imageVersion = 0;
+let imageProcessing = false;
 
 function el(tag, text, props = {}) {
   const node = Object.assign(document.createElement(tag), props);
@@ -145,9 +151,8 @@ function addToCart(productId, size, quantity, note = '') {
 function renderProduct(product) {
   const {id, data} = product;
   const card = el('article', undefined, {className: 'card stack'});
-  if (data.image.startsWith('https://')) {
-    card.append(el('img', undefined, {src: data.image, alt: '', loading: 'lazy', referrerPolicy: 'no-referrer'}));
-  }
+  const image = productImage(data);
+  if (image) card.append(el('img', undefined, {src: image, alt: '', loading: 'lazy', referrerPolicy: 'no-referrer'}));
   card.append(el('p', productCategory(data), {className: 'hint'}), el('h2', data.name), el('p', price(data.priceCents) + ' pro Stück'));
   if (data.description) card.append(el('p', data.description));
   if (!data.active) card.append(el('p', 'Im Shop ausgeblendet', {className: 'hint'}));
@@ -243,10 +248,87 @@ function updateEditorFields() {
   byId('noteLabelField').hidden = byId('noteEnabled').value !== 'yes';
 }
 
+function productImage(product) {
+  if (product.uploadedImage?.startsWith('data:image/jpeg;base64,')) return product.uploadedImage;
+  return product.image?.startsWith('https://') ? product.image : '';
+}
+
+function updateImagePreview() {
+  const preview = byId('imagePreview');
+  const source = productImage({uploadedImage, image: byId('image').value.trim()});
+  preview.hidden = !source;
+  if (source) preview.src = source;
+  else preview.removeAttribute('src');
+  byId('removeImage').hidden = !uploadedImage;
+}
+
+function imageMessage(text) {
+  const message = byId('imageStatus');
+  message.textContent = text;
+  message.hidden = !text;
+}
+
+async function encodeProductImage(file) {
+  if (!supportedImageTypes.has(file.type)) throw Error('Bitte wähle ein Bild im Format JPG, PNG oder WebP.');
+  if (file.size > maxInputImageBytes) throw Error('Das Originalbild darf bis zu 20 MB groß sein.');
+  const url = URL.createObjectURL(file);
+  const image = new Image();
+  try {
+    image.src = url;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    const context = canvas.getContext('2d');
+    if (!context || !image.naturalWidth || !image.naturalHeight) throw Error('Das Bild konnte nicht gelesen werden.');
+    for (const [edge, quality] of [[900, .82], [720, .74], [560, .7], [400, .64], [300, .58]]) {
+      const factor = Math.min(1, edge / Math.max(image.naturalWidth, image.naturalHeight));
+      canvas.width = Math.max(1, Math.round(image.naturalWidth * factor));
+      canvas.height = Math.max(1, Math.round(image.naturalHeight * factor));
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      const encoded = canvas.toDataURL('image/jpeg', quality);
+      if (encoded.startsWith('data:image/jpeg;base64,') && encoded.length <= maxImageLength) return encoded;
+    }
+    throw Error('Das Bild konnte nicht ausreichend verkleinert werden.');
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function selectImage(event) {
+  const file = event.target.files[0];
+  if (!file || saving) return;
+  const version = ++imageVersion;
+  imageProcessing = true;
+  byId('saveProduct').disabled = true;
+  imageMessage('Bild wird vorbereitet …');
+  try {
+    const encoded = await encodeProductImage(file);
+    if (version !== imageVersion) return;
+    uploadedImage = encoded;
+    updateImagePreview();
+    imageMessage('Bild ist bereit. Mit „Speichern“ wird es zum Artikel hinzugefügt.');
+  } catch (error) {
+    if (version === imageVersion) imageMessage(error.message || 'Das Bild konnte nicht gelesen werden.');
+  } finally {
+    if (version === imageVersion) {
+      imageProcessing = false;
+      byId('saveProduct').disabled = false;
+      event.target.value = '';
+    }
+  }
+}
+
 function closeEditor() {
   editor.hidden = true;
   editing = null;
+  ++imageVersion;
+  imageProcessing = false;
+  uploadedImage = '';
+  byId('saveProduct').disabled = false;
   editor.reset();
+  imageMessage('');
+  updateImagePreview();
   variants.replaceChildren();
   byId('editorStatus').textContent = '';
 }
@@ -263,7 +345,8 @@ function openEditor(product = null) {
     const data = product.data;
     byId('name').value = data.name;
     byId('description').value = data.description;
-    byId('image').value = data.image;
+    byId('image').value = data.image || '';
+    uploadedImage = data.uploadedImage || '';
     byId('price').value = (data.priceCents / 100).toFixed(2);
     byId('active').value = data.active ? 'yes' : 'no';
     byId('noteEnabled').value = data.noteLabel ? 'yes' : 'no';
@@ -271,6 +354,7 @@ function openEditor(product = null) {
     data.variants.forEach(addVariant);
   } else addVariant();
   updateEditorFields();
+  updateImagePreview();
   editor.hidden = false;
   byId('name').focus();
 }
@@ -300,14 +384,14 @@ function readProduct() {
     const orderOnly = row.querySelector('.stock-mode').value === 'order';
     return {size, stock: orderOnly ? 0 : row.querySelector('.stock').valueAsNumber, delivery, orderOnly};
   });
-  return {name, image, category, noteLabel, description: byId('description').value.trim(),
+  return {name, image, uploadedImage, category, noteLabel, description: byId('description').value.trim(),
     priceCents: Math.round(byId('price').valueAsNumber * 100), active: byId('active').value === 'yes',
     variants: sizesWithStock, updatedAt: firebase.firestore.FieldValue.serverTimestamp()};
 }
 
 editor.onsubmit = async event => {
   event.preventDefault();
-  if (saving || !mayManage()) return;
+  if (saving || imageProcessing || !mayManage()) return;
   const version = viewVersion;
   const product = editing;
   const message = byId('editorStatus');
@@ -392,6 +476,17 @@ async function resolveScopes(uid, organisation) {
 byId('newProduct').onclick = () => openEditor();
 byId('addVariant').onclick = () => addVariant();
 byId('cancel').onclick = closeEditor;
+byId('imageFile').onchange = selectImage;
+byId('image').oninput = updateImagePreview;
+byId('removeImage').onclick = () => {
+  ++imageVersion;
+  imageProcessing = false;
+  byId('saveProduct').disabled = false;
+  byId('imageFile').value = '';
+  uploadedImage = '';
+  updateImagePreview();
+  imageMessage('Das hochgeladene Bild wird beim Speichern entfernt.');
+};
 byId('category').onchange = updateEditorFields;
 byId('noteEnabled').onchange = updateEditorFields;
 byId('categoryFilter').onchange = renderCatalog;
