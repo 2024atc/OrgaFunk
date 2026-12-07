@@ -13,7 +13,8 @@ const status = byId('status');
 const pollList = byId('polls');
 const organisationScope = '_organisation';
 const maxQuestions = 4;
-const questionTypes = [['boolean', 'Ja / Nein'], ['integer', 'Anzahl'], ['choice', 'Auswahlliste']];
+const questionTypes = [['boolean', 'Ja / Nein'], ['integer', 'Anzahl'], ['choice', 'Auswahlliste'], ['text', 'Freitext']];
+const maxAnswerText = 500;
 const dateFormatter = new Intl.DateTimeFormat('de-DE', {dateStyle: 'medium', timeStyle: 'short'});
 
 let group;
@@ -23,6 +24,7 @@ let viewVersion = 0;
 let authVersion = 0;
 let saving = false;
 let editing = null;
+let nextDraftQuestionId = 0;
 
 function element(tag, label, props = {}) {
   const node = Object.assign(document.createElement(tag), props);
@@ -89,22 +91,27 @@ function questionOptions(text) {
 }
 
 function updateConditions() {
-  const first = questionList.firstElementChild;
-  if (!first) return;
-  const type = first.querySelector('.question-type').value;
-  const options = type === 'integer' ? [] : optionPairs({
-    type,
-    options: questionOptions(first.querySelector('.question-options').value)
-  });
+  const sources = [];
   for (const [index, row] of [...questionList.children].entries()) {
     row.querySelector('legend').textContent = 'Frage ' + (index + 1);
     const condition = row.querySelector('.condition');
-    if (!condition) continue;
-    const previous = condition.value;
-    condition.replaceChildren(new Option('Immer anzeigen', ''));
-    for (const [value, label] of options) condition.add(new Option('Frage 1 → ' + label, value));
-    condition.value = options.some(([value]) => value === previous) ? previous : '';
-    condition.closest('label').hidden = !options.length;
+    if (condition) {
+      const previous = condition.value;
+      condition.replaceChildren(new Option('Immer anzeigen', ''));
+      for (const [value, label] of sources) condition.add(new Option(label, value));
+      condition.value = sources.some(([value]) => value === previous) ? previous : '';
+      condition.closest('label').hidden = !sources.length;
+    }
+    const type = row.querySelector('.question-type').value;
+    if (type === 'boolean' || type === 'choice') {
+      const options = questionOptions(row.querySelector('.question-options').value);
+      for (const [value, label] of optionPairs({type, options})) {
+        sources.push([
+          JSON.stringify([row.dataset.draftQuestionId, value]),
+          'Frage ' + (index + 1) + ' → ' + label
+        ]);
+      }
+    }
   }
   byId('addQuestion').disabled = questionList.children.length >= maxQuestions;
 }
@@ -113,6 +120,7 @@ function addQuestion() {
   if (questionList.children.length >= maxQuestions) return;
   const first = !questionList.children.length;
   const row = element('fieldset');
+  row.dataset.draftQuestionId = String(++nextDraftQuestionId);
   const prompt = element('input', undefined, {maxLength: 160, required: true, className: 'question-text'});
   const type = select(questionTypes);
   type.className = 'question-type';
@@ -220,7 +228,9 @@ editor.onsubmit = async event => {
 
 function readNewQuestions() {
   const questions = {};
-  for (const [index, row] of [...questionList.children].entries()) {
+  const rows = [...questionList.children];
+  const keys = new Map(rows.map((row, index) => [row.dataset.draftQuestionId, 'q' + (index + 1)]));
+  for (const row of rows) {
     const text = row.querySelector('.question-text').value.trim();
     const type = row.querySelector('.question-type').value;
     const options = type === 'choice' ? questionOptions(row.querySelector('.question-options').value) : [];
@@ -228,7 +238,14 @@ function readNewQuestions() {
     if (type === 'choice' && (options.length < 2 || options.length > 10 || options.some(value => value.length > 60))) {
       throw Error('Eine Auswahlliste braucht 2 bis 10 unterschiedliche Optionen mit je höchstens 60 Zeichen.');
     }
-    questions['q' + (index + 1)] = {text, type, options, when: row.querySelector('.condition')?.value || ''};
+    const condition = row.querySelector('.condition')?.value;
+    const question = {text, type, options, when: ''};
+    if (condition) {
+      const [source, answer] = JSON.parse(condition);
+      question.when = answer;
+      question.whenQuestion = keys.get(source);
+    }
+    questions[keys.get(row.dataset.draftQuestionId)] = question;
   }
   return questions;
 }
@@ -242,6 +259,19 @@ function renderResults(target, poll, documents) {
     const values = responses.map(answer => answer[id]);
     const list = element('ul');
     target.append(element('strong', question.text), list);
+    if (question.type === 'text') {
+      const texts = values.filter(value => typeof value === 'string');
+      list.append(element('li', texts.length + ' Textantworten'));
+      if (poll.visibility !== 'public') {
+        const counts = new Map();
+        for (const text of texts) counts.set(text, (counts.get(text) || 0) + 1);
+        for (const [text, count] of [...counts].sort(([a], [b]) => a.localeCompare(b, 'de'))) {
+          list.append(element('li', count > 1 ? text + ' (' + count + '×)' : text,
+            {className: 'response-text'}));
+        }
+      }
+      continue;
+    }
     if (question.type !== 'integer') {
       for (const [value, label] of optionPairs(question)) {
         list.append(element('li', label + ' · ' + values.filter(answer => answer === value).length));
@@ -251,7 +281,8 @@ function renderResults(target, poll, documents) {
     const numbers = values.filter(Number.isInteger);
     list.append(element('li', 'Summe · ' + numbers.reduce((sum, value) => sum + value, 0) + ' (' + numbers.length + ' Angaben)'));
     for (const [otherId, other] of questions) {
-      if (other.type !== 'choice' || other.when !== question.when) continue;
+      if (other.type !== 'choice' || other.when !== question.when
+        || (other.when && triggerQuestion(other) !== triggerQuestion(question))) continue;
       for (const [value, label] of optionPairs(other)) {
         const matching = responses.filter(answer => answer[otherId] === value && Number.isInteger(answer[id]));
         if (matching.length) {
@@ -278,7 +309,7 @@ function renderResults(target, poll, documents) {
         const text = question.type === 'boolean'
           ? optionPairs(question).find(([option]) => option === value)?.[1]
           : value;
-        row.append(element('td', String(text ?? '–')));
+        row.append(element('td', String(text ?? '–'), {className: question.type === 'text' ? 'response-text' : ''}));
       }
       body.append(row);
     }
@@ -289,13 +320,36 @@ function renderResults(target, poll, documents) {
   }
 }
 
+function triggerQuestion(question) {
+  return question.whenQuestion || 'q1';
+}
+
+function visibleAnswers(entries, readValue) {
+  const values = {};
+  for (const [id, question] of entries) {
+    if (!question.when || values[triggerQuestion(question)] === question.when) {
+      values[id] = readValue(id);
+    }
+  }
+  return values;
+}
+
 function responseForm(ref, poll, saved, uid, version) {
   const form = element('form', undefined, {className: 'stack'});
   const entries = new Map();
   for (const [id, question] of answersFor(poll)) {
-    const input = question.type === 'integer'
-      ? element('input', undefined, {type: 'number', min: '0', max: '999', step: '1', inputMode: 'numeric'})
-      : select([['', 'Bitte auswählen'], ...optionPairs(question)]);
+    let input;
+    switch (question.type) {
+      case 'integer':
+        input = element('input', undefined, {type: 'number', min: '0', max: '999', step: '1', inputMode: 'numeric'});
+        break;
+      case 'text':
+        input = element('textarea', undefined, {rows: 3, maxLength: maxAnswerText});
+        input.addEventListener('input', () => input.setCustomValidity(''));
+        break;
+      default:
+        input = select([['', 'Bitte auswählen'], ...optionPairs(question)]);
+    }
     input.value = saved?.[id] ?? '';
     const wrapper = field(question.text, input);
     entries.set(id, {input, wrapper, question});
@@ -307,15 +361,16 @@ function responseForm(ref, poll, saved, uid, version) {
   message.setAttribute('role', 'status');
   const update = () => {
     const isOpen = open(poll);
-    const trigger = entries.get('q1').input.value;
-    for (const {input, wrapper, question} of entries.values()) {
-      wrapper.hidden = Boolean(question.when && question.when !== trigger);
+    const visible = visibleAnswers(answersFor(poll), id => entries.get(id).input.value);
+    for (const [id, {input, wrapper}] of entries) {
+      wrapper.hidden = !(id in visible);
+      if (wrapper.hidden) input.value = '';
       input.disabled = wrapper.hidden || !isOpen;
       input.required = !input.disabled;
     }
     submit.hidden = !isOpen;
   };
-  entries.get('q1').input.addEventListener('change', update);
+  form.addEventListener('change', update);
   update();
   form.append(element('div', undefined, {className: 'actions'}), message);
   form.querySelector('.actions').append(submit);
@@ -323,15 +378,23 @@ function responseForm(ref, poll, saved, uid, version) {
   form.onsubmit = async event => {
     event.preventDefault();
     if (version !== viewVersion || submit.disabled) return;
+    update();
     if (!open(poll)) {
       message.textContent = 'Die Antwortfrist ist abgelaufen.';
       update();
       return;
     }
-    const answers = {};
-    for (const [id, {input, wrapper, question}] of entries) {
-      if (!wrapper.hidden) answers[id] = question.type === 'integer' ? input.valueAsNumber : input.value;
+    for (const {input, wrapper, question} of entries.values()) {
+      if (question.type === 'text') {
+        input.setCustomValidity(!wrapper.hidden && !input.value.trim() ? 'Bitte gib eine Antwort ein.' : '');
+      }
     }
+    if (!form.reportValidity()) return;
+    const answers = visibleAnswers(answersFor(poll), id => {
+      const {input, question} = entries.get(id);
+      if (question.type === 'integer') return input.valueAsNumber;
+      return question.type === 'text' ? input.value.trim() : input.value;
+    });
     submit.disabled = true;
     message.textContent = 'Antwort wird gespeichert …';
     try {
