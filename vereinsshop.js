@@ -26,6 +26,10 @@ let products = new Map();
 let cart = [];
 let editing = null;
 let saving = false;
+let responsibleUid = '';
+let submittingOrder = false;
+let ordersVersion = 0;
+const maxOrderLines = 5;
 let uploadedImage = '';
 let imageVersion = 0;
 let imageProcessing = false;
@@ -49,6 +53,18 @@ function action(label, click, secondary = false) {
 function collection() {
   return db.collection('vereinsshop').doc(group).collection('bereiche')
     .doc(scopeSelect.value).collection('artikel');
+}
+
+function scopeRef() {
+  return collection().parent;
+}
+
+function orderRef() {
+  return scopeRef().collection('bestellungen');
+}
+
+function responsibilityRef() {
+  return scopeRef().collection('einstellungen').doc('bestellungen');
 }
 
 function mayManage() {
@@ -110,7 +126,7 @@ function renderCart() {
     const amount = el('input', undefined, {type: 'number', min: '1', max: '999', step: '1',
       value: String(line.quantity), className: 'quantity'});
     amount.onchange = () => {
-      if (!amount.checkValidity() || !amount.value) {
+      if (submittingOrder || !amount.checkValidity() || !amount.value) {
         amount.value = String(line.quantity);
         return;
       }
@@ -124,6 +140,7 @@ function renderCart() {
       el('small', delivery(variant, line.quantity)),
       el('p', line.quantity + ' × ' + price(product.priceCents) + ' = ' + price(cents)),
       field('Menge', amount), action('Entfernen', () => {
+        if (submittingOrder) return;
         cart = cart.filter(other => other !== line);
         saveCart();
         renderCart();
@@ -135,12 +152,13 @@ function renderCart() {
   byId('cartMessage').textContent = removed ? 'Ausgeblendete oder entfernte Artikel wurden aus dem Warenkorb genommen.'
     : cart.length ? '' : 'Dein Warenkorb ist leer.';
   byId('cartTotal').textContent = 'Gesamtsumme ' + price(total);
+  refreshCheckout();
 }
 
 function addToCart(productId, size, quantity, note = '') {
   const cleanNote = note.trim();
   const existing = cart.find(line => line.productId === productId && line.size === size && line.note === cleanNote);
-  if ((existing?.quantity || 0) + quantity > 999) return false;
+  if ((!existing && cart.length >= maxOrderLines) || (existing?.quantity || 0) + quantity > 999) return false;
   if (existing) existing.quantity += quantity;
   else cart.push({productId, size, quantity, note: cleanNote});
   saveCart();
@@ -177,9 +195,11 @@ function renderProduct(product) {
     update();
     form.onsubmit = event => {
       event.preventDefault();
+      if (submittingOrder) return;
+      byId('checkoutStatus').textContent = '';
       message.textContent = addToCart(id, size.value, quantity.valueAsNumber, data.noteLabel ? note.value : '')
         ? 'Zum Warenkorb hinzugefügt.'
-        : 'Pro Größe sind höchstens 999 Stück im Warenkorb möglich.';
+        : 'Der Warenkorb fasst fünf Positionen mit jeweils bis zu 999 Stück.';
     };
     form.append(field('Größe', size), field('Menge', quantity), stock);
     if (data.noteLabel) form.append(field(data.noteLabel + ' (optional)', note));
@@ -418,9 +438,167 @@ editor.onsubmit = async event => {
   }
 };
 
+const orderStatuses = {new: 'Eingegangen', ordered: 'Beim Lieferanten bestellt', issued: 'Ausgegeben'};
+
+function mayHandleOrders() {
+  return mayManage() || responsibleUid === userId;
+}
+
+function refreshCheckout() {
+  byId('placeOrder').disabled = submittingOrder || !cart.length || !responsibleUid;
+  if (!responsibleUid) byId('checkoutStatus').textContent = 'Für diesen Bereich muss zuerst eine zuständige Person eingetragen werden.';
+}
+
+async function changeResponsibility(event) {
+  event.preventDefault();
+  const version = viewVersion;
+  const uid = byId('responsibleUid').value.trim();
+  const status = byId('responsibilityStatus');
+  if (!uid || uid.includes('/')) {
+    status.textContent = 'Bitte gib eine gültige OrgaFunk-Nutzer-ID ein.';
+    return;
+  }
+  const button = byId('responsibility').querySelector('[type=submit]');
+  button.disabled = true;
+  try {
+    await responsibilityRef().set({uid});
+    if (version !== viewVersion) return;
+    responsibleUid = uid;
+    byId('checkoutStatus').textContent = '';
+    status.textContent = 'Zuständigkeit gespeichert.';
+    refreshCheckout();
+    await loadOrders();
+  } catch (error) {
+    if (version === viewVersion) status.textContent = 'Zuständigkeit konnte nicht gespeichert werden. Prüfe, ob das Mitglied zu diesem Bereich gehört.';
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function buildOrderLines() {
+  return cart.map(line => {
+    const data = products.get(line.productId)?.data;
+    const variantIndex = data?.variants.findIndex(variant => variant.size === line.size) ?? -1;
+    if (!data?.active || variantIndex < 0) throw Error('Ein Artikel ist nicht mehr verfügbar. Bitte lade den Shop neu.');
+    return {productId: line.productId, variantIndex, size: line.size, name: data.name,
+      quantity: line.quantity, priceCents: data.priceCents, note: data.noteLabel ? line.note : ''};
+  });
+}
+
+async function placeOrder() {
+  if (submittingOrder || !responsibleUid || !cart.length) return;
+  const version = viewVersion;
+  const uid = userId;
+  const message = byId('checkoutStatus');
+  const currentCartKey = cartKey();
+  const storedCart = sessionStorage.getItem(currentCartKey);
+  const payload = JSON.stringify(cart);
+  const retryKey = currentCartKey + ':bestellung';
+  const ref = orderRef();
+  submittingOrder = true;
+  refreshCheckout();
+  try {
+    const lines = buildOrderLines();
+    const seen = JSON.parse(sessionStorage.getItem(retryKey) || 'null');
+    const order = seen?.payload === payload ? ref.doc(seen.id) : ref.doc();
+    sessionStorage.setItem(retryKey, JSON.stringify({payload, id: order.id}));
+    message.textContent = 'Bestellung wird übermittelt …';
+    const profile = await db.collection('rollen').doc(uid).get({source: 'server'});
+    const name = profile.data()?.anzeigename;
+    const buyerName = typeof name === 'string' && name.length > 0 && name.length <= 80 ? name : 'Mitglied';
+    if (version !== viewVersion || uid !== auth.currentUser?.uid) return;
+    try {
+      await order.set({buyerUid: uid, buyerName, lines, status: 'new',
+        createdAt: firebase.firestore.FieldValue.serverTimestamp()});
+    } catch (error) {
+      const existing = await order.get({source: 'server'}).catch(() => null);
+      if (!existing?.exists || existing.data().buyerUid !== uid) throw error;
+    }
+    sessionStorage.removeItem(retryKey);
+    if (sessionStorage.getItem(currentCartKey) === storedCart) sessionStorage.removeItem(currentCartKey);
+    if (version === viewVersion) {
+      cart = readCart();
+      renderCart();
+      message.textContent = 'Bestellung abgeschickt. Du findest sie unten in der Bestellübersicht.';
+      await loadOrders();
+    }
+  } catch (error) {
+    if (version === viewVersion) message.textContent = 'Bestellung konnte nicht bestätigt werden. Prüfe Preis und Verfügbarkeit, bevor du es erneut versuchst.';
+  } finally {
+    submittingOrder = false;
+    refreshCheckout();
+  }
+}
+
+function renderOrder(doc, manage) {
+  const order = doc.data();
+  const version = viewVersion;
+  const card = el('article', undefined, {className: 'card stack'});
+  const date = order.createdAt?.toDate()?.toLocaleString('de-DE') || '';
+  card.append(el('h3', orderStatuses[order.status]), el('p', [manage ? order.buyerName : '', date].filter(Boolean).join(' · ')));
+  const list = el('ul');
+  let total = 0;
+  for (const line of order.lines) {
+    total += line.priceCents * line.quantity;
+    const detail = line.quantity + ' × ' + line.name + ' · ' + line.size + ' · ' + price(line.priceCents) + ' je Stück';
+    list.append(el('li', line.note ? detail + ' · Hinweis: ' + line.note : detail));
+  }
+  card.append(list, el('strong', 'Gesamt ' + price(total)));
+  if (!manage || order.status === 'issued') return card;
+  const message = el('p', '', {className: 'hint'});
+  message.setAttribute('role', 'status');
+  const buttons = el('div', undefined, {className: 'row'});
+  for (const state of order.status === 'new' ? ['ordered', 'issued'] : ['issued']) {
+    buttons.append(action(state === 'ordered' ? 'Als beim Lieferanten bestellt markieren' : 'Ausgabe bestätigen', async () => {
+      if (state === 'issued' && !confirm('Die Ausgabe aller Positionen bestätigen?')) return;
+      for (const button of buttons.children) button.disabled = true;
+      try {
+        await doc.ref.update({status: state, handledAt: firebase.firestore.FieldValue.serverTimestamp()});
+        if (version === viewVersion) await loadOrders();
+      } catch (error) {
+        message.textContent = 'Der Status konnte nicht geändert werden. Aktualisiere die Bestellübersicht.';
+        for (const button of buttons.children) button.disabled = false;
+      }
+    }, true));
+  }
+  card.append(buttons, message);
+  return card;
+}
+
+async function loadOrders() {
+  const view = viewVersion;
+  const request = ++ordersVersion;
+  const uid = userId;
+  const manage = mayHandleOrders();
+  const current = () => view === viewVersion && request === ordersVersion;
+  const status = byId('ordersStatus');
+  status.textContent = 'Bestellungen werden geladen …';
+  const list = byId('orderList');
+  list.replaceChildren();
+  byId('ordersTitle').textContent = manage ? 'Bestellungen verwalten' : 'Meine Bestellungen';
+  try {
+    const ref = orderRef();
+    const snapshot = await (manage ? ref : ref.where('buyerUid', '==', uid)).get({source: 'server'});
+    if (!current()) return;
+    const docs = snapshot.docs.sort((a, b) => b.data().createdAt.toMillis() - a.data().createdAt.toMillis());
+    const pending = docs.filter(doc => doc.data().status === 'new').length;
+    status.textContent = !docs.length ? 'Es gibt noch keine Bestellungen.'
+      : manage && pending ? pending + ' neue Bestellung(en)' : '';
+    list.replaceChildren(...docs.map(doc => renderOrder(doc, manage)));
+  } catch (error) {
+    if (current()) status.textContent = 'Bestellungen konnten nicht geladen werden.';
+  }
+}
+
 async function load() {
   const version = ++viewVersion;
   closeEditor();
+  responsibleUid = '';
+  byId('checkoutStatus').textContent = '';
+  byId('responsibilityStatus').textContent = '';
+  byId('responsibility').hidden = true;
+  byId('orders').hidden = true;
+  byId('orderShortcut').hidden = true;
   byId('shop').hidden = true;
   byId('newProduct').hidden = true;
   byId('status').textContent = 'Artikel werden geladen …';
@@ -428,8 +606,16 @@ async function load() {
   const rememberedFilter = byId('categoryFilter').value;
   try {
     const ref = collection();
-    const snapshot = await (admin ? ref : ref.where('active', '==', true)).get({source: 'server'});
+    const [snapshot, responsibility] = await Promise.all([
+      (admin ? ref : ref.where('active', '==', true)).get({source: 'server'}),
+      responsibilityRef().get({source: 'server'})
+    ]);
     if (version !== viewVersion) return;
+    responsibleUid = responsibility.data()?.uid || '';
+    byId('responsibleUid').value = responsibleUid;
+    byId('responsibility').hidden = !admin;
+    byId('orders').hidden = false;
+    byId('orderShortcut').hidden = false;
     const items = snapshot.docs.map(doc => ({id: doc.id, ref: doc.ref, data: doc.data()}))
       .sort((a, b) => a.data.name.localeCompare(b.data.name, 'de'));
     products = new Map(items.map(item => [item.id, item]));
@@ -442,6 +628,7 @@ async function load() {
     byId('newProduct').hidden = !admin;
     byId('shop').hidden = false;
     byId('status').textContent = items.length ? '' : 'In diesem Bereich gibt es noch keine Artikel.';
+    await loadOrders();
   } catch (error) {
     if (version === viewVersion) byId('status').textContent = 'Der Katalog konnte nicht geladen werden.';
   }
@@ -472,6 +659,11 @@ async function resolveScopes(uid, organisation) {
   }
   return result;
 }
+
+byId('assignSelf').onclick = () => { byId('responsibleUid').value = userId; };
+byId('responsibility').onsubmit = changeResponsibility;
+byId('placeOrder').onclick = placeOrder;
+byId('refreshOrders').onclick = loadOrders;
 
 byId('newProduct').onclick = () => openEditor();
 byId('addVariant').onclick = () => addVariant();
@@ -517,6 +709,8 @@ auth.onAuthStateChanged(async user => {
     scopes = availableScopes;
     scopeSelect.replaceChildren();
     for (const [id, scope] of scopes) scopeSelect.add(new Option(scope.label, id));
+    const requestedScope = new URLSearchParams(location.search).get('bereich');
+    if (scopes.has(requestedScope)) scopeSelect.value = requestedScope;
     byId('organisation').textContent = organisation;
     byId('toolbar').hidden = false;
     await load();

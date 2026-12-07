@@ -43,8 +43,16 @@
     <div id="toolbar" class="row" hidden>
       <label>Bereich <select id="scope"></select></label>
       <label>Kategorie <select id="categoryFilter"><option value="">Alle Kategorien</option></select></label>
+      <a id="orderShortcut" href="#orders" hidden>Bestellungen</a>
       <button id="newProduct" type="button" hidden>Artikel anlegen</button>
     </div>
+    <form id="responsibility" class="card stack" hidden>
+      <h2>Für Material zuständig</h2>
+      <label>OrgaFunk-Nutzer-ID <input id="responsibleUid" required maxlength="128"></label>
+      <div class="row"><button id="assignSelf" type="button" class="ghost">Mich eintragen</button><button type="submit">Zuständigkeit speichern</button></div>
+      <p class="hint">Die Nutzer-ID steht in der Mitgliederverwaltung beim Mitglied. Die Person muss Zugang zu diesem Shop-Bereich haben.</p>
+      <p id="responsibilityStatus" role="status"></p>
+    </form>
     <p id="status" role="status">Vereinsshop wird geladen …</p>
     <form id="productEditor" class="card stack" hidden>
       <h2 id="editorTitle">Artikel anlegen</h2>
@@ -84,16 +92,22 @@
         <p id="cartMessage" class="hint" role="status"></p>
         <ul id="cartItems"></ul>
         <p><strong id="cartTotal"></strong></p>
-        <p class="hint">Der Warenkorb dient bereits zur Auswahl und Preisübersicht. Bestellungen können hier noch nicht abgeschickt werden.</p>
+        <button id="placeOrder" type="button" disabled>Bestellung abschicken</button>
+        <p id="checkoutStatus" role="status" class="hint"></p>
       </aside>
     </div>
+    <section id="orders" class="stack" hidden aria-labelledby="ordersTitle">
+      <div class="row"><h2 id="ordersTitle">Meine Bestellungen</h2><button id="refreshOrders" type="button" class="ghost">Aktualisieren</button></div>
+      <p id="ordersStatus" role="status"></p>
+      <div id="orderList" class="stack"></div>
+    </section>
   </main>
   <button class="home-btn" type="button" onclick="location.href='hauptseite.html'" aria-label="Zur Startseite"><img src="home.jpg" alt=""></button>
   <script src="https://www.gstatic.com/firebasejs/11.0.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/11.0.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/11.0.1/firebase-firestore-compat.js"></script>
   <script src="firebase-config.js"></script>
-  <script type="module" src="vereinsshop.js?v=3"></script>
+  <script type="module" src="vereinsshop.js?v=4"></script>
   <script src="branding-layout.js"></script>
 </body>
 </html>

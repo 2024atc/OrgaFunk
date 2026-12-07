@@ -207,6 +207,7 @@
       <div id="quickGrid" class="quick-grid"></div>
     </section>
 
+    <div id="shopNotifications" role="status" hidden></div>
     <span id="activeRolePill" class="pill" style="display:none"></span>
   </div>
 </main>
@@ -451,6 +452,33 @@ function ofRenderFunctions(config={}){
   if(!visible)document.getElementById('trainerSub').classList.remove('open');
 }
 let ofFunctionsRequest=0;
+let shopNoticeVersion = 0;
+async function loadShopNotices(group, active, uid) {
+  const request = ++shopNoticeVersion;
+  const target = document.getElementById('shopNotifications');
+  target.hidden = true;
+  target.replaceChildren();
+  if (!group || group === 'MASTER' || !uid) return;
+  const shopButton = document.querySelector('[data-function-id="vereinsshop"]');
+  if (shopButton?.hidden) return;
+  const scopes = [...new Set(['_organisation', active].filter(s => s && s !== group && s !== 'MASTER'))];
+  const notices = await Promise.allSettled(scopes.map(async scope => {
+    const ref = db.collection('vereinsshop').doc(group).collection('bereiche').doc(scope);
+    const config = await ref.collection('einstellungen').doc('bestellungen').get({source:'server'});
+    if (config.data()?.uid !== uid) return;
+    const pending = await ref.collection('bestellungen').where('status','==','new').limit(1).get({source:'server'});
+    if (pending.empty) return;
+    const link = document.createElement('a');
+    link.className = 'pill';
+    link.href = 'vereinsshop.html?bereich=' + encodeURIComponent(scope) + '#orders';
+    link.textContent = 'Neue Shop-Bestellungen · ' + (scope === '_organisation' ? 'Organisation' : scope);
+    return link;
+  }));
+  if (request !== shopNoticeVersion) return;
+  for (const notice of notices) if (notice.status === 'fulfilled' && notice.value) target.append(notice.value);
+  target.hidden = !target.childElementCount;
+}
+
 async function ofLoadFunctions(group){
   const request=++ofFunctionsRequest;
   ofRenderFunctions();
@@ -798,6 +826,7 @@ auth.onAuthStateChanged(async user=>{
     }catch(e){console.warn('Gruppenzuordnung:',e);}
   }
   await ofLoadFunctions(functionGroup);
+  void loadShopNotices(selectedOrg, active, user.uid);
   await ofLoadCustomPages(functionGroup, isAdminLike && (master || memberships.get(selectedOrg)?.scope==='gruppe'));
   quickRender();
   chooseBtn.style.display=showChooser?'inline-block':'none';
@@ -854,6 +883,7 @@ document.addEventListener('click',async e=>{
   if(b.id==='dlgApply'){
     const s=document.getElementById('schoolSelect'); const v=s.value||'MASTER';
     sessionStorage.setItem('activeSchool',v.toLowerCase());
+    void loadShopNotices(sessionStorage.getItem('activeOrganisation'), v, firebase.auth().currentUser?.uid);
     document.getElementById('chooseSchoolLabel').textContent=(v.toUpperCase()==='MASTER'?'MASTER':v);
     await applyHeaderBySchool(v);
     if (window.orgafunkApplyTheme) window.orgafunkApplyTheme(v);
