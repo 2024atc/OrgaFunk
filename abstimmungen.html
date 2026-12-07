@@ -28,6 +28,10 @@
     .description { white-space: pre-wrap; overflow-wrap: anywhere; }
     .results { border-top: 1px solid var(--border, #c9d4df); padding-top: .75rem; overflow-wrap: anywhere; }
     .results ul { margin: .25rem 0 .85rem; padding-left: 1.4rem; }
+    .response-table { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; text-align: left; }
+    caption { font-weight: 700; text-align: left; }
+    th, td { padding: .5rem; border-bottom: 1px solid var(--border, #c9d4df); overflow-wrap: anywhere; }
     .home-btn { position: fixed; left: 18px; bottom: 18px; background: white; border: 0; padding: 9px; border-radius: 50%; box-shadow: 0 2px 12px #0003; }
     .home-btn img { display: block; width: 30px; height: 30px; }
     [hidden] { display: none !important; }
@@ -43,14 +47,21 @@
     </div>
     <p id="status" role="status">Abstimmungen werden geladen …</p>
     <form id="editor" class="card stack" hidden>
-      <h2>Neue Abstimmung</h2>
+      <h2 id="editorHeading">Neue Abstimmung</h2>
+      <p class="hint" id="editHint" hidden>Du kannst Fragetexte korrigieren. Antworttyp, Auswahlmöglichkeiten und Sichtbarkeit bleiben fest, damit die Auswertung stimmt.</p>
       <label>Titel <input id="title" maxlength="120" required></label>
       <label>Beschreibung (optional) <textarea id="description" rows="2" maxlength="1000"></textarea></label>
       <label>Antwortfrist (optional, Ortszeit) <input id="deadline" type="datetime-local"></label>
+      <label id="visibilityField">Auswertung
+        <select id="visibility">
+          <option value="anonymous">Anonym · nur Summen für zuständige Admins</option>
+          <option value="public">Öffentlich · Namen und Antworten für Teilnahmeberechtigte</option>
+        </select>
+      </label>
       <div id="questions" class="stack"></div>
       <div class="actions">
         <button id="addQuestion" type="button" class="ghost">Frage hinzufügen</button>
-        <button type="submit">Veröffentlichen</button>
+        <button id="submitPoll" type="submit">Veröffentlichen</button>
         <button id="cancel" type="button" class="ghost">Abbrechen</button>
       </div>
       <p class="hint" id="editorStatus" role="status"></p>
@@ -64,7 +75,7 @@
   <script src="https://www.gstatic.com/firebasejs/11.0.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/11.0.1/firebase-firestore-compat.js"></script>
   <script src="firebase-config.js"></script>
-  <script type="module" src="abstimmungen.js"></script>
+  <script type="module" src="abstimmungen.js?v=3"></script>
   <script src="branding-layout.js"></script>
 </body>
 </html>

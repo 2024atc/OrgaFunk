@@ -21,7 +21,8 @@ let scopes;
 let userId;
 let viewVersion = 0;
 let authVersion = 0;
-let creating = false;
+let saving = false;
+let editing = null;
 
 function element(tag, label, props = {}) {
   const node = Object.assign(document.createElement(tag), props);
@@ -57,7 +58,7 @@ function mayManage() {
 }
 
 function open(poll) {
-  return !poll.closed && (!poll.deadline || poll.deadline.toMillis() > Date.now());
+  return !poll.deleting && !poll.closed && (!poll.deadline || poll.deadline.toMillis() > Date.now());
 }
 
 function optionPairs(question) {
@@ -71,7 +72,13 @@ function answersFor(poll) {
 }
 
 function resetEditor() {
+  editing = null;
   editor.hidden = true;
+  byId('editorHeading').textContent = 'Neue Abstimmung';
+  byId('submitPoll').textContent = 'Veröffentlichen';
+  byId('editHint').hidden = true;
+  byId('visibilityField').hidden = false;
+  byId('addQuestion').hidden = false;
   editor.reset();
   questionList.replaceChildren();
   byId('editorStatus').textContent = '';
@@ -128,7 +135,34 @@ function addQuestion() {
   prompt.focus();
 }
 
+function editPoll(doc) {
+  if (saving) return;
+  resetEditor();
+  const poll = doc.data();
+  byId('title').value = poll.title;
+  byId('description').value = poll.description;
+  if (poll.deadline) {
+    const date = poll.deadline.toDate();
+    const localDate = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
+    byId('deadline').value = localDate.toISOString().slice(0, 16);
+  }
+  editing = {ref: doc.ref, initialDeadline: byId('deadline').value};
+  for (const [id, question] of answersFor(poll)) {
+    const input = element('input', undefined, {maxLength: 160, required: true, value: question.text});
+    input.dataset.questionId = id;
+    questionList.append(field('Frage ' + id.slice(1), input));
+  }
+  byId('editorHeading').textContent = 'Abstimmung bearbeiten';
+  byId('submitPoll').textContent = 'Änderungen speichern';
+  byId('editHint').hidden = false;
+  byId('visibilityField').hidden = true;
+  byId('addQuestion').hidden = true;
+  editor.hidden = false;
+  byId('title').focus();
+}
+
 byId('new').onclick = () => {
+  if (saving) return;
   resetEditor();
   editor.hidden = false;
   addQuestion();
@@ -139,36 +173,39 @@ byId('addQuestion').onclick = addQuestion;
 
 editor.onsubmit = async event => {
   event.preventDefault();
-  if (creating || !mayManage()) return;
+  if (saving || !mayManage()) return;
   const message = byId('editorStatus');
   const submit = editor.querySelector('[type=submit]');
   const version = viewVersion;
+  const target = editing;
   try {
     const title = byId('title').value.trim();
     if (!title) throw Error('Bitte gib einen Titel ein.');
     const deadlineValue = byId('deadline').value;
     const date = deadlineValue ? new Date(deadlineValue) : null;
-    if (date && !(date.getTime() > Date.now())) throw Error('Die Antwortfrist muss in der Zukunft liegen.');
-    const questions = {};
-    for (const [index, row] of [...questionList.children].entries()) {
-      const text = row.querySelector('.question-text').value.trim();
-      const type = row.querySelector('.question-type').value;
-      const options = type === 'choice' ? questionOptions(row.querySelector('.question-options').value) : [];
-      if (!text) throw Error('Bitte gib für jede Frage einen Fragetext ein.');
-      if (type === 'choice' && (options.length < 2 || options.length > 10 || options.some(value => value.length > 60))) {
-        throw Error('Eine Auswahlliste braucht 2 bis 10 unterschiedliche Optionen mit je höchstens 60 Zeichen.');
-      }
-      questions['q' + (index + 1)] = {text, type, options, when: row.querySelector('.condition')?.value || ''};
+    const deadlineChanged = !target || deadlineValue !== target.initialDeadline;
+    if (deadlineChanged && date && !(date.getTime() > Date.now())) {
+      throw Error('Eine neue Antwortfrist muss in der Zukunft liegen.');
     }
-    creating = true;
+    const data = {title, description: byId('description').value.trim()};
+    if (deadlineChanged) data.deadline = date ? pollTimestamp.fromDate(date) : null;
+    if (target) {
+      for (const input of questionList.querySelectorAll('[data-question-id]')) {
+        const text = input.value.trim();
+        if (!text) throw Error('Bitte gib für jede Frage einen Fragetext ein.');
+        data['questions.' + input.dataset.questionId + '.text'] = text;
+      }
+    } else {
+      data.questions = readNewQuestions();
+      data.visibility = byId('visibility').value;
+    }
+    saving = true;
     const controls = [...editor.querySelectorAll('button, input, select, textarea')].filter(control => !control.disabled);
     controls.forEach(control => { control.disabled = true; });
-    message.textContent = 'Wird veröffentlicht …';
+    message.textContent = 'Wird gespeichert …';
     try {
-      await collection().add({
-        title, description: byId('description').value.trim(), questions, closed: false,
-        deadline: date ? pollTimestamp.fromDate(date) : null, createdAt: serverTime()
-      });
+      if (target) await target.ref.update(data);
+      else await collection().add({...data, closed: false, createdAt: serverTime()});
     } finally {
       controls.forEach(control => { control.disabled = false; });
     }
@@ -176,13 +213,29 @@ editor.onsubmit = async event => {
   } catch (error) {
     if (version === viewVersion) message.textContent = error.message || 'Die Abstimmung konnte nicht gespeichert werden.';
   } finally {
-    creating = false;
+    saving = false;
     submit.disabled = false;
   }
 };
 
+function readNewQuestions() {
+  const questions = {};
+  for (const [index, row] of [...questionList.children].entries()) {
+    const text = row.querySelector('.question-text').value.trim();
+    const type = row.querySelector('.question-type').value;
+    const options = type === 'choice' ? questionOptions(row.querySelector('.question-options').value) : [];
+    if (!text) throw Error('Bitte gib für jede Frage einen Fragetext ein.');
+    if (type === 'choice' && (options.length < 2 || options.length > 10 || options.some(value => value.length > 60))) {
+      throw Error('Eine Auswahlliste braucht 2 bis 10 unterschiedliche Optionen mit je höchstens 60 Zeichen.');
+    }
+    questions['q' + (index + 1)] = {text, type, options, when: row.querySelector('.condition')?.value || ''};
+  }
+  return questions;
+}
+
 function renderResults(target, poll, documents) {
-  const responses = documents.map(doc => doc.data().answers);
+  const submitted = documents.map(doc => doc.data());
+  const responses = submitted.map(response => response.answers);
   target.replaceChildren(element('h3', 'Auswertung'), element('p', responses.length + ' abgegebene Antworten'));
   const questions = answersFor(poll);
   for (const [id, question] of questions) {
@@ -207,6 +260,32 @@ function renderResults(target, poll, documents) {
         }
       }
     }
+  }
+  if (poll.visibility === 'public' && submitted.length) {
+    const table = element('table');
+    const header = element('tr');
+    header.append(element('th', 'Mitglied', {scope: 'col'}));
+    for (const [, question] of questions) header.append(element('th', question.text, {scope: 'col'}));
+    const head = element('thead');
+    head.append(header);
+    const body = element('tbody');
+    for (const {displayName, answers} of submitted.sort((a, b) =>
+      (a.displayName || 'Mitglied').localeCompare(b.displayName || 'Mitglied', 'de'))) {
+      const row = element('tr');
+      row.append(element('th', displayName || 'Mitglied', {scope: 'row'}));
+      for (const [id, question] of questions) {
+        const value = answers[id];
+        const text = question.type === 'boolean'
+          ? optionPairs(question).find(([option]) => option === value)?.[1]
+          : value;
+        row.append(element('td', String(text ?? '–')));
+      }
+      body.append(row);
+    }
+    table.append(element('caption', 'Antworten der Teilnehmer'), head, body);
+    const wrapper = element('div', undefined, {className: 'response-table'});
+    wrapper.append(table);
+    target.append(wrapper);
   }
 }
 
@@ -256,7 +335,14 @@ function responseForm(ref, poll, saved, uid, version) {
     submit.disabled = true;
     message.textContent = 'Antwort wird gespeichert …';
     try {
-      await ref.collection('antworten').doc(uid).set({answers, updatedAt: serverTime()});
+      const response = {answers, updatedAt: serverTime()};
+      if (poll.visibility === 'public') {
+        const profile = await pollDb.collection('rollen').doc(uid).get({source: 'server'});
+        const name = profile.data()?.anzeigename;
+        response.displayName = typeof name === 'string' && name.length > 0 && name.length <= 80 ? name : 'Mitglied';
+      }
+      if (version !== viewVersion || pollAuth.currentUser?.uid !== uid) return;
+      await ref.collection('antworten').doc(uid).set(response);
       message.textContent = 'Deine Antwort ist gespeichert.';
     } catch (error) {
       message.textContent = error.code === 'permission-denied'
@@ -270,17 +356,53 @@ function responseForm(ref, poll, saved, uid, version) {
   return form;
 }
 
+function deleteAction(doc, version, message) {
+  const poll = doc.data();
+  const button = action(poll.deleting ? 'Löschen fortsetzen' : 'Löschen', async () => {
+    if (!poll.deleting && !confirm('„' + poll.title + '“ und alle dazugehörigen Antworten endgültig löschen?')) return;
+    button.disabled = true;
+    message.hidden = false;
+    message.textContent = 'Abstimmung und Antworten werden gelöscht …';
+    try {
+      if (!poll.deleting) await doc.ref.update({deleting: true});
+      const responses = doc.ref.collection('antworten');
+      while (true) {
+        const snapshot = await responses.limit(200).get({source: 'server'});
+        const batch = pollDb.batch();
+        for (const response of snapshot.docs) batch.delete(response.ref);
+        if (snapshot.size < 200) batch.delete(doc.ref);
+        await batch.commit();
+        if (snapshot.size < 200) break;
+      }
+      if (version === viewVersion) await load();
+    } catch (error) {
+      message.textContent = 'Das Löschen konnte nicht abgeschlossen werden. Bitte versuche es erneut.';
+      button.disabled = false;
+    }
+  }, true);
+  return button;
+}
+
 function renderPoll(doc, saved, version, uid) {
   const poll = doc.data();
   const card = element('article', undefined, {className: 'card stack'});
   const scopeAdmin = mayManage();
+  if (poll.deleting) {
+    const message = element('p', 'Löschen wurde begonnen. Du kannst es hier fortsetzen.', {className: 'hint'});
+    message.setAttribute('role', 'status');
+    card.append(element('h2', poll.title), message);
+    if (scopeAdmin) card.append(deleteAction(doc, version, message));
+    return card;
+  }
   const isOpen = open(poll);
   const state = isOpen ? 'Offen' : 'Beendet';
   const date = poll.deadline ? ' · Antwortfrist ' + dateFormatter.format(poll.deadline.toDate()) : '';
-  card.append(element('h2', poll.title), element('p', state + date, {className: 'hint'}));
+  const publicResults = poll.visibility === 'public';
+  const visibility = publicResults ? 'Öffentliche Auswertung' : 'Anonyme Auswertung';
+  card.append(element('h2', poll.title), element('p', state + date + ' · ' + visibility, {className: 'hint'}));
   if (poll.description) card.append(element('p', poll.description, {className: 'description'}));
   if (isOpen || saved) card.append(responseForm(doc.ref, poll, saved, uid, version));
-  if (!scopeAdmin) return card;
+  if (!scopeAdmin && !publicResults) return card;
 
   const results = element('section', undefined, {className: 'results', hidden: true});
   const resultButton = action('Auswertung laden', async () => {
@@ -298,8 +420,13 @@ function renderPoll(doc, saved, version, uid) {
     }
   }, true);
   const actions = element('div', undefined, {className: 'actions'});
+  const deleteStatus = element('p', undefined, {className: 'hint', hidden: true});
+  deleteStatus.setAttribute('role', 'status');
   actions.append(resultButton);
-  if (isOpen) {
+  if (scopeAdmin) {
+    actions.append(action('Bearbeiten', () => editPoll(doc), true), deleteAction(doc, version, deleteStatus));
+  }
+  if (scopeAdmin && isOpen) {
     const closeButton = action('Abstimmung beenden', async () => {
       if (!confirm('Abstimmung jetzt beenden? Danach können keine Antworten mehr geändert werden.')) return;
       closeButton.disabled = true;
@@ -314,7 +441,7 @@ function renderPoll(doc, saved, version, uid) {
     }, true);
     actions.append(closeButton);
   }
-  card.append(actions, results);
+  card.append(actions, deleteStatus, results);
   return card;
 }
 
@@ -328,9 +455,15 @@ async function load() {
   try {
     const snapshot = await collection().orderBy('createdAt', 'desc').get({source: 'server'});
     if (version !== viewVersion) return;
-    status.textContent = snapshot.empty ? 'In diesem Bereich gibt es noch keine Abstimmungen.' : '';
-    byId('new').hidden = !mayManage();
-    for (const doc of snapshot.docs) {
+    const admin = mayManage();
+    const visiblePolls = snapshot.docs.filter(doc => admin || !doc.data().deleting);
+    status.textContent = visiblePolls.length ? '' : 'In diesem Bereich gibt es noch keine Abstimmungen.';
+    byId('new').hidden = !admin;
+    for (const doc of visiblePolls) {
+      if (doc.data().deleting) {
+        pollList.append(renderPoll(doc, null, version, uid));
+        continue;
+      }
       const placeholder = element('p', 'Antwort wird geladen …', {className: 'card hint'});
       pollList.append(placeholder);
       doc.ref.collection('antworten').doc(uid).get({source: 'server'}).then(response => {
