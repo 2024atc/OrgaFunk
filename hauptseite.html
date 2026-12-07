@@ -158,6 +158,7 @@
       <button data-function-id="checkliste" id="checklistBtn">✅ Checkliste</button>
       <!-- Snackliste ohne Inline-Handler -->
       <button data-function-id="snackliste" id="snackListBtn">🍎 Snackliste</button>
+      <button data-function-id="abstimmungen" onclick="location.href='abstimmungen.html'">🗳️ Abstimmungen</button>
       <div id="customPageMenu"></div>
       <button id="addCustomPageBtn" type="button" style="display:none">➕ Seite hinzufügen</button>
     </div>
@@ -426,7 +427,7 @@ async function setupCalendarForSchool(school){
 const OF_FUNCTION_DEFAULTS = {
   probetraining:'Terminübersicht',protokoll:'Berichte',ausbilderunterlagen:'Dokumente',
   vorlagen:'Vorlagen',trainingsausruestung:'Materialübersicht',
-  schuluebersicht:'Standortübersicht',checkliste:'Checkliste',snackliste:'Mitbringliste'
+  schuluebersicht:'Standortübersicht',checkliste:'Checkliste',snackliste:'Mitbringliste',abstimmungen:'Abstimmungen'
 };
 const OF_FUNCTION_LEGACY_LABELS = {probetraining:'Probetraining',protokoll:'Protokoll',ausbilderunterlagen:'Ausbilderunterlagen',trainingsausruestung:'Trainingsausrüstung',snackliste:'Snackliste'};
 const ofFunctionButtons=[...document.querySelectorAll('#trainerSub [data-function-id]')];
