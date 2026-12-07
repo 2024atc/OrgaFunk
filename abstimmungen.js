@@ -63,6 +63,29 @@ function open(poll) {
   return !poll.deleting && !poll.closed && (!poll.deadline || poll.deadline.toMillis() > Date.now());
 }
 
+const deadlineTimers = new Set();
+
+function clearDeadlineTimers() {
+  for (const timer of deadlineTimers) clearTimeout(timer);
+  deadlineTimers.clear();
+}
+
+function watchDeadline(deadline, onExpire) {
+  function check() {
+    const remaining = deadline.toMillis() - Date.now();
+    if (remaining <= 0) {
+      onExpire();
+      return;
+    }
+    const timer = setTimeout(() => {
+      deadlineTimers.delete(timer);
+      check();
+    }, Math.min(remaining, 2147483647));
+    deadlineTimers.add(timer);
+  }
+  check();
+}
+
 function optionPairs(question) {
   return question.type === 'boolean'
     ? [['yes', 'Ja'], ['no', 'Nein']]
@@ -381,7 +404,6 @@ function responseForm(ref, poll, saved, uid, version) {
     update();
     if (!open(poll)) {
       message.textContent = 'Die Antwortfrist ist abgelaufen.';
-      update();
       return;
     }
     for (const {input, wrapper, question} of entries.values()) {
@@ -405,18 +427,26 @@ function responseForm(ref, poll, saved, uid, version) {
         response.displayName = typeof name === 'string' && name.length > 0 && name.length <= 80 ? name : 'Mitglied';
       }
       if (version !== viewVersion || pollAuth.currentUser?.uid !== uid) return;
+      if (!open(poll)) {
+        message.textContent = 'Die Antwortfrist ist abgelaufen. Deine Änderungen wurden nicht gespeichert.';
+        return;
+      }
       await ref.collection('antworten').doc(uid).set(response);
       message.textContent = 'Deine Antwort ist gespeichert.';
     } catch (error) {
-      message.textContent = error.code === 'permission-denied'
-        ? 'Die Antwort konnte nicht gespeichert werden. Die Abstimmung ist möglicherweise bereits beendet.'
-        : 'Die Antwort konnte nicht gespeichert werden. Bitte versuche es erneut.';
+      if (!open(poll)) {
+        message.textContent = 'Die Antwortfrist ist abgelaufen. Deine Änderungen wurden nicht gespeichert.';
+      } else {
+        message.textContent = error.code === 'permission-denied'
+          ? 'Die Antwort konnte nicht gespeichert werden. Die Abstimmung ist möglicherweise bereits beendet.'
+          : 'Die Antwort konnte nicht gespeichert werden. Bitte versuche es erneut.';
+      }
     } finally {
       submit.disabled = false;
       update();
     }
   };
-  return form;
+  return {form, update};
 }
 
 function deleteAction(doc, version, message) {
@@ -458,13 +488,25 @@ function renderPoll(doc, saved, version, uid) {
     return card;
   }
   const isOpen = open(poll);
-  const state = isOpen ? 'Offen' : 'Beendet';
+  const ended = poll.closed ? 'Beendet' : 'Antwortfrist abgelaufen';
   const date = poll.deadline ? ' · Antwortfrist ' + dateFormatter.format(poll.deadline.toDate()) : '';
   const publicResults = poll.visibility === 'public';
   const visibility = publicResults ? 'Öffentliche Auswertung' : 'Anonyme Auswertung';
-  card.append(element('h2', poll.title), element('p', state + date + ' · ' + visibility, {className: 'hint'}));
+  const statusSuffix = date + ' · ' + visibility;
+  const pollStatus = element('p', (isOpen ? 'Offen' : ended) + statusSuffix, {className: 'hint'});
+  pollStatus.setAttribute('role', 'status');
+  card.append(element('h2', poll.title), pollStatus);
   if (poll.description) card.append(element('p', poll.description, {className: 'description'}));
-  if (isOpen || saved) card.append(responseForm(doc.ref, poll, saved, uid, version));
+  const response = isOpen || saved ? responseForm(doc.ref, poll, saved, uid, version) : null;
+  if (response) card.append(response.form);
+  let closeButton;
+  if (isOpen && poll.deadline) {
+    watchDeadline(poll.deadline, () => {
+      pollStatus.textContent = ended + statusSuffix;
+      response?.update();
+      if (closeButton) closeButton.hidden = true;
+    });
+  }
   if (!scopeAdmin && !publicResults) return card;
 
   const results = element('section', undefined, {className: 'results', hidden: true});
@@ -490,7 +532,7 @@ function renderPoll(doc, saved, version, uid) {
     actions.append(action('Bearbeiten', () => editPoll(doc), true), deleteAction(doc, version, deleteStatus));
   }
   if (scopeAdmin && isOpen) {
-    const closeButton = action('Abstimmung beenden', async () => {
+    closeButton = action('Abstimmung beenden', async () => {
       if (!confirm('Abstimmung jetzt beenden? Danach können keine Antworten mehr geändert werden.')) return;
       closeButton.disabled = true;
       try {
@@ -512,6 +554,7 @@ async function load() {
   const version = ++viewVersion;
   const uid = userId;
   resetEditor();
+  clearDeadlineTimers();
   pollList.replaceChildren();
   byId('new').hidden = true;
   status.textContent = 'Abstimmungen werden geladen …';
@@ -570,6 +613,7 @@ scopeSelect.onchange = load;
 pollAuth.onAuthStateChanged(async user => {
   const version = ++authVersion;
   ++viewVersion;
+  clearDeadlineTimers();
   pollList.replaceChildren();
   resetEditor();
   byId('toolbar').hidden = true;
