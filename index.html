@@ -160,6 +160,7 @@
 
   <!-- Zentrale Firebase-Config (statt hardcodierter initializeApp-Config) -->
   <script src="firebase-config.js"></script>
+  <script src="login-activity.js?v=1"></script>
 
 
   <script>
@@ -170,9 +171,16 @@
 
     auth.setPersistence(firebase.auth.Auth.Persistence.SESSION);
 
+    // Der Login darf bei einem verzögerten Firestore-Netzwerkzugriff weiterlaufen.
+    function recordLoginBeforeRedirect(user) {
+      const recording = window.recordOrgaFunkLogin?.(user, db);
+      return recording ? Promise.race([recording, new Promise(resolve => setTimeout(resolve, 1200))]) : Promise.resolve();
+    }
+
     // ---------- Auto-Weiterleitung ----------
-    auth.onAuthStateChanged((user) => {
+    auth.onAuthStateChanged(async (user) => {
       if (user) {
+        await recordLoginBeforeRedirect(user);
         if (!sessionStorage.getItem("role") || !sessionStorage.getItem("school")) {
           db.collection("rollen").doc(user.uid).get().then((snap)=>{
             let role = "user";
@@ -226,6 +234,7 @@
       try {
         const cred = await auth.signInWithEmailAndPassword(email, pass);
         const uid  = cred.user.uid;
+        await recordLoginBeforeRedirect(cred.user);
 
         const snap = await db.collection("rollen").doc(uid).get();
         let role = "user";

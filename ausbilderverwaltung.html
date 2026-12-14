@@ -62,12 +62,18 @@ async function load(){
   render();message(records.length+' Profil(e) gefunden.'+(ctx.master?'':' Andere Administratorprofile sind durch die Firestore-Regeln nicht sichtbar.'));
  }catch(e){records=[];render();message('Profile konnten nicht geladen werden: '+e.message+'. Firestore-Regeln prüfen.',true)}
 }
+function lastLoginLabel(value){
+ if(!Number.isInteger(value)||value<=0)return 'Noch nicht erfasst';
+ const date=new Date(value*1000);
+ return Number.isNaN(date.getTime())?'Noch nicht erfasst':date.toLocaleString('de-DE',{dateStyle:'medium',timeStyle:'short'});
+}
 function render(){
  const list=$('list');list.replaceChildren();const q=norm($('search').value);let count=0;
  for(const r of records){if(![r.displayName,r.uid,r.school,r.role].some(v=>norm(v).includes(q)))continue;count++;
   const row=document.createElement('div');row.className='item';const info=document.createElement('div');
   const title=document.createElement('strong');title.textContent=r.displayName||'Profil ohne Namen';
   const meta=document.createElement('small');meta.textContent=[roleLabel(r.role),r.school||'–','UID: '+r.uid].join(' · ');info.append(title,meta);
+  const lastLogin=document.createElement('small');lastLogin.textContent='Letzter Login: '+lastLoginLabel(r.lastLogin);info.append(lastLogin);
   const actions=document.createElement('div');actions.className='actions';
   const edit=document.createElement('button');edit.textContent='✏️ Bearbeiten';edit.onclick=()=>openEdit(r);
   const del=document.createElement('button');del.textContent='🗑️ Löschen';del.className='danger';del.disabled=!ctx.master||r.uid===selfUid||r.school==='MASTER';
