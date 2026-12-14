@@ -141,11 +141,21 @@
     </section>
   </main>
   <button class="home-btn" type="button" onclick="location.href='hauptseite.html'" aria-label="Zur Startseite"><img src="home.jpg" alt=""></button>
+  <script>
+    window.addEventListener('error', event => {
+      const status = document.getElementById('status');
+      if (!status || status.textContent !== 'Vereinsshop wird geladen …') return;
+      const source = event.filename || event.target?.src || '';
+      if (!/vereinsshop\.js|firebase[^/]*\.js/.test(source)) return;
+      status.textContent = 'Der Vereinsshop konnte nicht gestartet werden'
+        + (event.message ? ' (' + event.message + ')' : '. Eine Programmdatei konnte nicht geladen werden.');
+    }, true);
+  </script>
   <script src="https://www.gstatic.com/firebasejs/11.0.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/11.0.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/11.0.1/firebase-firestore-compat.js"></script>
   <script src="firebase-config.js"></script>
-  <script type="module" src="vereinsshop.js?v=7"></script>
+  <script type="module" src="vereinsshop.js?v=8"></script>
   <script src="branding-layout.js"></script>
 </body>
 </html>

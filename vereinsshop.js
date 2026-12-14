@@ -840,7 +840,7 @@ async function loadOrders() {
       list.replaceChildren(...docs.map(doc => renderOrder(doc, manage)));
     }
   } catch (error) {
-    if (current()) status.textContent = 'Bestellungen konnten nicht geladen werden.';
+    if (current()) showLoadError(status, 'Bestellungen konnten nicht geladen werden', error);
   }
 }
 
@@ -888,7 +888,7 @@ async function load() {
     byId('status').textContent = items.length ? '' : 'In diesem Bereich gibt es noch keine Artikel.';
     await loadOrders();
   } catch (error) {
-    if (version === viewVersion) byId('status').textContent = 'Der Katalog konnte nicht geladen werden.';
+    if (version === viewVersion) showLoadError(byId('status'), 'Der Katalog konnte nicht geladen werden', error);
   }
 }
 
@@ -917,6 +917,62 @@ async function resolveScopes(uid, organisation) {
   }
   return result;
 }
+
+function ensureOrderSections() {
+  if (byId('issuedArchive') && byId('orderReport')) return;
+  const orders = byId('orders');
+  if (!orders) throw Error('Das Bestellmodul fehlt in der geladenen Shopseite.');
+  byId('issuedArchive')?.remove();
+  byId('orderReport')?.remove();
+  orders.insertAdjacentHTML('beforeend', `<details id="issuedArchive" class="card archive" hidden>
+        <summary id="issuedSummary">Ausgegebene Bestellungen</summary>
+        <div id="issuedList" class="stack"></div>
+      </details>
+      <section id="orderReport" class="card stack" hidden>
+        <h2>Bestellbericht</h2>
+        <form id="reportForm" class="row">
+          <label>Von <input id="reportFrom" type="date" required></label>
+          <label>Bis <input id="reportTo" type="date" required></label>
+          <button type="submit">Bericht anzeigen</button>
+          <button id="printReport" type="button" class="ghost" disabled>Bericht drucken</button>
+        </form>
+        <p id="reportStatus" role="status"></p>
+        <div id="reportOutput" class="stack" hidden></div>
+      </section>`);
+  const style = document.createElement('style');
+  style.textContent = `.archive > summary { cursor: pointer; font-weight: 700; font-size: 1.1rem; padding: .2rem 0; }
+    .archive[open] > summary { margin-bottom: .85rem; }
+    .order-fields { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
+    .order-fields > label:first-child { flex: 1 1 16rem; }
+    .payment-field { display: flex; align-items: center; gap: .5rem; }
+    .report-table { overflow-x: auto; }
+    .report-table table { width: 100%; border-collapse: collapse; }
+    .report-table th, .report-table td { padding: .45rem .55rem; border: 1px solid #c9d4df; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+    .report-table th { background: #e7edf2; }
+    #reportOutput h3 { margin-top: .7rem; }
+    @media print {
+      @page { size: A4 portrait; margin: 15mm; }
+      body.print-order-report { background: white !important; color: black !important; padding: 0 !important; margin: 0 !important; font-size: 10pt; }
+      body.print-order-report > :not(main), .print-order-report main > :not(#orders), .print-order-report #orders > :not(#orderReport), .print-order-report #orderReport > :not(#reportOutput) { display: none !important; }
+      .print-order-report main, .print-order-report #orders, .print-order-report #orderReport, .print-order-report #reportOutput { display: block !important; padding: 0 !important; margin: 0 !important; max-width: none !important; border: 0 !important; box-shadow: none !important; background: white !important; }
+      #reportOutput { color: black !important; }
+      #reportOutput > * { margin-bottom: .5rem; }
+      .report-table { overflow: visible; }
+      .report-table th, .report-table td { border-color: #777; color: black !important; }
+      .report-table thead { display: table-header-group; }
+      .report-table tr { break-inside: avoid; }
+      #reportOutput h2, #reportOutput h3 { break-after: avoid; }
+    }`;
+  document.head.append(style);
+}
+
+function showLoadError(target, prefix, error) {
+  console.error('Vereinsshop:', prefix, error);
+  const detail = error?.code || error?.message;
+  target.textContent = prefix + (detail ? ' (' + detail + ')' : '');
+}
+
+ensureOrderSections();
 
 byId('assignSelf').onclick = () => { byId('responsibleUid').value = userId; };
 byId('responsibility').onsubmit = changeResponsibility;
@@ -971,15 +1027,15 @@ scopeSelect.onchange = () => {
 auth.onAuthStateChanged(async user => {
   const version = ++authVersion;
   ++viewVersion;
-  closeEditor();
-  byId('toolbar').hidden = true;
-  byId('shop').hidden = true;
-  if (!user) {
-    location.replace('index.html');
-    return;
-  }
-  const organisation = sessionStorage.getItem('activeOrganisation');
   try {
+    closeEditor();
+    byId('toolbar').hidden = true;
+    byId('shop').hidden = true;
+    if (!user) {
+      location.replace('index.html');
+      return;
+    }
+    const organisation = sessionStorage.getItem('activeOrganisation');
     if (!organisation || organisation === 'MASTER' || organisation.includes('/')) {
       throw Error('Wähle auf der Hauptseite zuerst eine Organisation aus.');
     }
@@ -996,6 +1052,6 @@ auth.onAuthStateChanged(async user => {
     byId('toolbar').hidden = false;
     await load();
   } catch (error) {
-    if (version === authVersion) byId('status').textContent = error.message || 'Die Organisation konnte nicht geladen werden.';
+    if (version === authVersion) showLoadError(byId('status'), 'Der Vereinsshop konnte nicht gestartet werden', error);
   }
 });
