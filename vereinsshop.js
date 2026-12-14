@@ -29,6 +29,8 @@ let saving = false;
 let responsibleUid = '';
 let submittingOrder = false;
 let ordersVersion = 0;
+let orderData = [];
+let orderDataReady = false;
 const maxOrderLines = 5;
 let uploadedImage = '';
 let imageVersion = 0;
@@ -587,39 +589,206 @@ async function placeOrder() {
   }
 }
 
+function orderTotal(order) {
+  return order.lines.reduce((total, line) => total + line.quantity * line.priceCents, 0);
+}
+
+function orderDate(timestamp) {
+  return timestamp?.toDate()?.toLocaleString('de-DE') || '–';
+}
+
+function orderUpdate(order, status, recipient, paid, timestamp) {
+  const data = {issuedTo: recipient.trim(), paid};
+  if (paid !== (order.paid === true)) data.paidAt = paid ? timestamp : null;
+  if (status !== order.status) {
+    data.status = status;
+    data.handledAt = timestamp;
+    if (status === 'issued') data.issuedAt = timestamp;
+  }
+  return data;
+}
+
 function renderOrder(doc, manage) {
   const order = doc.data();
   const version = viewVersion;
   const card = el('article', undefined, {className: 'card stack'});
-  const date = order.createdAt?.toDate()?.toLocaleString('de-DE') || '';
+  const date = orderDate(order.createdAt);
   card.append(el('h3', orderStatuses[order.status]), el('p', [manage ? order.buyerName : '', date].filter(Boolean).join(' · ')));
   const list = el('ul');
-  let total = 0;
   for (const line of order.lines) {
-    total += line.priceCents * line.quantity;
     const detail = line.quantity + ' × ' + line.name + ' · ' + line.size + ' · ' + price(line.priceCents) + ' je Stück';
     list.append(el('li', line.note ? detail + ' · Hinweis: ' + line.note : detail));
   }
-  card.append(list, el('strong', 'Gesamt ' + price(total)));
-  if (!manage || order.status === 'issued') return card;
+  card.append(list, el('strong', 'Gesamt ' + price(orderTotal(order))),
+    el('p', order.paid === true ? 'Bezahlt' : 'Zahlung offen'));
+  if (order.status === 'issued') {
+    card.append(el('p', 'Ausgegeben am ' + orderDate(order.issuedAt || order.handledAt)
+      + (order.issuedTo ? ' · an ' + order.issuedTo : ' · Empfänger nicht erfasst')));
+  }
+  if (!manage) return card;
+
+  const recipient = el('input', undefined, {type: 'text', maxLength: 120,
+    value: order.issuedTo || (order.status === 'issued' ? '' : order.buyerName || ''), placeholder: 'Name'});
+  const paid = el('input', undefined, {type: 'checkbox', checked: order.paid === true});
+  const paymentLabel = el('label', undefined, {className: 'payment-field'});
+  paymentLabel.append(paid, el('span', 'Betrag erhalten'));
+  const fields = el('div', undefined, {className: 'order-fields'});
+  fields.append(field('Ausgegeben an', recipient), paymentLabel);
   const message = el('p', '', {className: 'hint'});
   message.setAttribute('role', 'status');
   const buttons = el('div', undefined, {className: 'row'});
-  for (const state of order.status === 'new' ? ['ordered', 'issued'] : ['issued']) {
-    buttons.append(action(state === 'ordered' ? 'Als beim Lieferanten bestellt markieren' : 'Ausgabe bestätigen', async () => {
-      if (state === 'issued' && !confirm('Die Ausgabe aller Positionen bestätigen?')) return;
-      for (const button of buttons.children) button.disabled = true;
-      try {
-        await doc.ref.update({status: state, handledAt: firebase.firestore.FieldValue.serverTimestamp()});
-        if (version === viewVersion) await loadOrders();
-      } catch (error) {
-        message.textContent = 'Der Status konnte nicht geändert werden. Aktualisiere die Bestellübersicht.';
-        for (const button of buttons.children) button.disabled = false;
-      }
-    }, true));
+  async function save(state) {
+    if (version !== viewVersion) return;
+    if (state === 'issued' && order.status !== 'issued' && !recipient.value.trim()) {
+      message.textContent = 'Bitte gib an, an wen die Bestellung ausgegeben wurde.';
+      recipient.focus();
+      return;
+    }
+    if (state === 'issued' && order.status !== 'issued' && !confirm('Die Ausgabe aller Positionen bestätigen?')) return;
+    const controls = [recipient, paid, ...buttons.children];
+    controls.forEach(control => { control.disabled = true; });
+    try {
+      await db.runTransaction(async transaction => {
+        const latest = await transaction.get(doc.ref);
+        const data = latest.data();
+        if (!latest.exists || data.status !== order.status || data.issuedTo !== order.issuedTo
+          || data.paid !== order.paid) throw Error('Bestellung wurde zwischenzeitlich geändert.');
+        transaction.update(doc.ref, orderUpdate(data, state, recipient.value, paid.checked,
+          firebase.firestore.FieldValue.serverTimestamp()));
+      });
+      if (version === viewVersion) await loadOrders();
+    } catch (error) {
+      message.textContent = 'Änderung konnte nicht gespeichert werden. Aktualisiere die Bestellübersicht.';
+      controls.forEach(control => { control.disabled = false; });
+    }
   }
-  card.append(buttons, message);
+  buttons.append(action('Angaben speichern', () => save(order.status), true));
+  if (order.status === 'new') {
+    buttons.append(action('Als beim Lieferanten bestellt markieren', () => save('ordered'), true));
+  }
+  if (order.status !== 'issued') {
+    buttons.append(action('Ausgabe bestätigen', () => save('issued')));
+  }
+  card.append(fields, buttons, message);
   return card;
+}
+
+function dateKey(timestamp) {
+  if (!timestamp) return '';
+  const date = timestamp instanceof Date ? timestamp : timestamp.toDate();
+  return date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0')
+    + '-' + String(date.getDate()).padStart(2, '0');
+}
+
+function splitOrders(orders) {
+  return {
+    open: orders.filter(order => order.status !== 'issued'),
+    issued: orders.filter(order => order.status === 'issued')
+  };
+}
+
+function makeReport(orders, from, to) {
+  const inPeriod = timestamp => {
+    const date = dateKey(timestamp);
+    return date && date >= from && date <= to;
+  };
+  const placed = orders.filter(order => inPeriod(order.createdAt));
+  const issued = orders.filter(order => order.status === 'issued' && inPeriod(order.issuedAt || order.handledAt));
+  const unpaid = placed.filter(order => order.paid !== true);
+  const articles = new Map();
+  for (const order of placed) {
+    for (const line of order.lines) {
+      let article = articles.get(line.productId);
+      if (!article) {
+        article = {name: line.name, quantity: 0, cents: 0, sizes: new Map()};
+        articles.set(line.productId, article);
+      }
+      article.quantity += line.quantity;
+      article.cents += line.quantity * line.priceCents;
+      article.sizes.set(line.size, (article.sizes.get(line.size) || 0) + line.quantity);
+    }
+  }
+  return {
+    placed: placed.length,
+    issued: issued.length,
+    placedIssued: placed.filter(order => order.status === 'issued').length,
+    total: placed.reduce((sum, order) => sum + orderTotal(order), 0),
+    openPayments: unpaid.reduce((sum, order) => sum + orderTotal(order), 0),
+    unpaid,
+    articles: [...articles.values()].sort((a, b) => a.name.localeCompare(b.name, 'de'))
+  };
+}
+
+function reportTable(headers, rows) {
+  const wrapper = el('div', undefined, {className: 'report-table'});
+  if (!rows.length) {
+    wrapper.append(el('p', 'Keine Einträge im gewählten Zeitraum.'));
+    return wrapper;
+  }
+  const table = el('table');
+  const head = el('thead');
+  const header = el('tr');
+  header.append(...headers.map(text => el('th', text, {scope: 'col'})));
+  head.append(header);
+  const body = el('tbody');
+  for (const row of rows) {
+    const tr = el('tr');
+    tr.append(...row.map(cell => el('td', String(cell))));
+    body.append(tr);
+  }
+  table.append(head, body);
+  wrapper.append(table);
+  return wrapper;
+}
+
+function reportDateLabel(date) {
+  return date.split('-').reverse().join('.');
+}
+
+function renderReport() {
+  const output = byId('reportOutput');
+  const button = byId('printReport');
+  const status = byId('reportStatus');
+  const from = byId('reportFrom').value;
+  const to = byId('reportTo').value;
+  if (!mayHandleOrders() || !orderDataReady || !from || !to || from > to) {
+    output.hidden = true;
+    button.disabled = true;
+    status.textContent = 'Bitte wähle einen gültigen Zeitraum und lade die Bestellungen.';
+    return false;
+  }
+  const report = makeReport(orderData, from, to);
+  output.replaceChildren(
+    el('h2', 'OrgaFunk – Bestellbericht'),
+    el('p', group + ' · ' + (scopes.get(scopeSelect.value)?.label || scopeSelect.value)),
+    el('p', reportDateLabel(from) + ' bis ' + reportDateLabel(to) + ' (einschließlich)'),
+    el('p', 'Stand: ' + new Date().toLocaleString('de-DE')),
+    reportTable(['Kennzahl', 'Wert'], [
+      ['Aufgegebene Bestellungen im Zeitraum', report.placed],
+      ['Ausgaben im Zeitraum (auch ältere Bestellungen)', report.issued],
+      ['Bestellungen aus dem Zeitraum, inzwischen ausgegeben', report.placedIssued],
+      ['Bestellwert im Zeitraum', price(report.total)],
+      ['Noch offen – Bestellungen aus dem Zeitraum', report.placed - report.placedIssued],
+      ['Erhaltene Zahlungen (Bestellungen aus dem Zeitraum)', price(report.total - report.openPayments)],
+      ['Offene Zahlungen (' + report.unpaid.length + ' Bestellungen)', price(report.openPayments)]
+    ]),
+    el('h3', 'Bestellte Artikel'),
+    reportTable(['Artikel', 'Größen / Menge', 'Gesamtmenge', 'Bestellwert'], report.articles.map(article => [
+      article.name, [...article.sizes].map(([size, quantity]) => size + ': ' + quantity).join(' · '),
+      article.quantity, price(article.cents)
+    ])),
+    el('h3', 'Noch nicht als bezahlt markiert'),
+    reportTable(['Bestelldatum', 'Besteller / Empfänger', 'Artikel', 'Status', 'Offener Betrag'], report.unpaid.map(order => [
+      orderDate(order.createdAt), [order.buyerName, order.issuedTo ? 'Ausgegeben an: ' + order.issuedTo : ''].filter(Boolean).join(' · '),
+      order.lines.map(line => line.quantity + ' × ' + line.name + ' (' + line.size + ')').join(' · '),
+      orderStatuses[order.status], price(orderTotal(order))
+    ])),
+    el('p', 'Offene Zahlungen und Bearbeitungsstatus entsprechen dem aktuellen Stand der im Zeitraum aufgegebenen Bestellungen. Ältere Bestellungen ohne Zahlungskennzeichen gelten als offen.')
+  );
+  status.textContent = '';
+  output.hidden = false;
+  button.disabled = false;
+  return true;
 }
 
 async function loadOrders() {
@@ -631,7 +800,18 @@ async function loadOrders() {
   const status = byId('ordersStatus');
   status.textContent = 'Bestellungen werden geladen …';
   const list = byId('orderList');
+  const issuedList = byId('issuedList');
+  const archive = byId('issuedArchive');
+  const report = byId('orderReport');
+  const refreshReport = !byId('reportOutput').hidden;
+  orderDataReady = false;
+  orderData = [];
+  byId('printReport').disabled = true;
+  byId('reportOutput').hidden = true;
+  archive.hidden = true;
+  report.hidden = true;
   list.replaceChildren();
+  issuedList.replaceChildren();
   byId('ordersTitle').textContent = manage ? 'Bestellungen verwalten' : 'Meine Bestellungen';
   try {
     const ref = orderRef();
@@ -641,7 +821,24 @@ async function loadOrders() {
     const pending = docs.filter(doc => doc.data().status === 'new').length;
     status.textContent = !docs.length ? 'Es gibt noch keine Bestellungen.'
       : manage && pending ? pending + ' neue Bestellung(en)' : '';
-    list.replaceChildren(...docs.map(doc => renderOrder(doc, manage)));
+    if (manage) {
+      const split = splitOrders(docs.map(doc => ({status: doc.data().status, doc})));
+      list.replaceChildren(...split.open.map(item => renderOrder(item.doc, manage)));
+      if (!split.open.length) list.append(el('p', 'Keine offenen Bestellungen.'));
+      issuedList.replaceChildren(...split.issued.map(item => renderOrder(item.doc, manage)));
+      if (!split.issued.length) issuedList.append(el('p', 'Keine ausgegebenen Bestellungen.'));
+      byId('issuedSummary').textContent = 'Ausgegebene Bestellungen (' + split.issued.length + ')';
+      archive.hidden = false;
+      orderData = docs.map(doc => doc.data());
+      orderDataReady = true;
+      report.hidden = false;
+      const today = dateKey(new Date());
+      if (!byId('reportFrom').value) byId('reportFrom').value = today.slice(0, 8) + '01';
+      if (!byId('reportTo').value) byId('reportTo').value = today;
+      if (refreshReport) renderReport();
+    } else {
+      list.replaceChildren(...docs.map(doc => renderOrder(doc, manage)));
+    }
   } catch (error) {
     if (current()) status.textContent = 'Bestellungen konnten nicht geladen werden.';
   }
@@ -655,6 +852,10 @@ async function load() {
   byId('responsibilityStatus').textContent = '';
   byId('responsibility').hidden = true;
   byId('orders').hidden = true;
+  byId('issuedArchive').open = false;
+  byId('reportOutput').hidden = true;
+  orderDataReady = false;
+  orderData = [];
   byId('orderShortcut').hidden = true;
   byId('shop').hidden = true;
   byId('newProduct').hidden = true;
@@ -721,6 +922,29 @@ byId('assignSelf').onclick = () => { byId('responsibleUid').value = userId; };
 byId('responsibility').onsubmit = changeResponsibility;
 byId('placeOrder').onclick = placeOrder;
 byId('refreshOrders').onclick = loadOrders;
+byId('reportForm').onsubmit = event => {
+  event.preventDefault();
+  renderReport();
+};
+byId('printReport').onclick = async () => {
+  const version = viewVersion;
+  await loadOrders();
+  if (version === viewVersion && renderReport()) {
+    document.body.classList.add('print-order-report');
+    try {
+      window.print();
+    } finally {
+      document.body.classList.remove('print-order-report');
+    }
+  }
+};
+for (const id of ['reportFrom', 'reportTo']) {
+  byId(id).onchange = () => {
+    byId('reportOutput').hidden = true;
+    byId('printReport').disabled = true;
+    byId('reportStatus').textContent = '';
+  };
+}
 
 byId('newProduct').onclick = () => openEditor();
 byId('addVariant').onclick = () => addVariant();
