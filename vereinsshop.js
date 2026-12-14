@@ -568,7 +568,19 @@ async function placeOrder() {
       }
     }
   } catch (error) {
-    if (version === viewVersion) message.textContent = 'Bestellung konnte nicht bestätigt werden. Prüfe Preis und Verfügbarkeit, bevor du es erneut versuchst.';
+    console.error('Vereinsshop: Bestellung fehlgeschlagen', error);
+    if (version === viewVersion) {
+      const code = String(error?.code || '').replace(/^firestore\//, '');
+      if (code === 'permission-denied') {
+        message.textContent = 'Bestellung von Firestore abgelehnt (permission-denied). Prüfe die veröffentlichten Shop-Regeln und die Mitgliedsberechtigung.';
+      } else if (code === 'unavailable' || code === 'deadline-exceeded') {
+        message.textContent = 'Keine stabile Verbindung zu Firestore (' + code + '). Der Warenkorb bleibt erhalten.';
+      } else if (code) {
+        message.textContent = 'Bestellung konnte nicht gespeichert werden (' + code + ').';
+      } else {
+        message.textContent = error?.message || 'Bestellung konnte nicht bestätigt werden.';
+      }
+    }
   } finally {
     submittingOrder = false;
     refreshCheckout();
