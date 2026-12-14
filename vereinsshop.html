@@ -122,6 +122,11 @@
     <section id="orders" class="stack" hidden aria-labelledby="ordersTitle">
       <div class="row"><h2 id="ordersTitle">Meine Bestellungen</h2><button id="refreshOrders" type="button" class="ghost">Aktualisieren</button></div>
       <p id="ordersStatus" role="status"></p>
+      <section id="totalDemand" class="card stack" hidden aria-labelledby="totalDemandTitle">
+        <h2 id="totalDemandTitle">Gesamtbedarf und Lagerbestand</h2>
+        <p id="totalDemandStatus" class="hint"></p>
+        <div id="totalDemandTable"></div>
+      </section>
       <div id="orderList" class="stack"></div>
       <details id="issuedArchive" class="card archive" hidden>
         <summary id="issuedSummary">Ausgegebene Bestellungen</summary>
@@ -155,7 +160,7 @@
   <script src="https://www.gstatic.com/firebasejs/11.0.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/11.0.1/firebase-firestore-compat.js"></script>
   <script src="firebase-config.js"></script>
-  <script type="module" src="vereinsshop.js?v=9"></script>
+  <script type="module" src="vereinsshop.js?v=10"></script>
   <script src="branding-layout.js"></script>
 </body>
 </html>

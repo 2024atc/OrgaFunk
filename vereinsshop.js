@@ -667,6 +667,64 @@ function calculateReorderNeeds(docs, stockProducts) {
   return result;
 }
 
+function summarizeDemand(docs, stockProducts, reorderNeeds) {
+  const rows = new Map();
+  function getRow(line, name, free) {
+    const key = stockKey(line);
+    if (!rows.has(key)) rows.set(key, {
+      name, size: line.size, free, open: 0, reserved: 0, unknownReserved: 0,
+      supplier: 0, unknownSupplier: false, toOrder: 0, unknownNeed: false
+    });
+    return rows.get(key);
+  }
+  for (const [productId, product] of stockProducts) {
+    for (const variant of product.variants) {
+      getRow({productId, size: variant.size}, product.name, variant.orderOnly ? 0 : variant.stock);
+    }
+  }
+  for (const doc of docs) {
+    const order = doc.data();
+    if (order.status === 'issued') continue;
+    order.lines.forEach((line, index) => {
+      const row = getRow(line, line.name, null);
+      row.open += line.quantity;
+      const reserved = reservedForLine(order, index);
+      if (reserved === null) row.unknownReserved += line.quantity;
+      else row.reserved += reserved;
+      if (order.status === 'ordered') {
+        if (reserved === null) row.unknownSupplier = true;
+        else row.supplier += line.quantity - reserved;
+      } else {
+        const need = reorderNeeds.get(doc.id)?.[index];
+        if (need === null || need === undefined) row.unknownNeed = true;
+        else row.toOrder += need;
+      }
+    });
+  }
+  return [...rows.values()].sort((a, b) =>
+    a.name.localeCompare(b.name, 'de') || a.size.localeCompare(b.size, 'de', {numeric: true}));
+}
+
+function renderTotalDemand(docs, stockProducts, reorderNeeds, stockLoaded) {
+  const rows = summarizeDemand(docs, stockProducts, reorderNeeds);
+  const format = (known, unknown) => unknown ? (known ? known + ' + ?' : '?') : known;
+  byId('totalDemandStatus').textContent = (stockLoaded
+    ? 'Stand: ' + new Date().toLocaleString('de-DE') + '. '
+    : 'Aktueller Lagerbestand konnte nicht geladen werden. ') +
+    'Offene Bestellmengen enthalten alle noch nicht ausgegebenen Positionen. Der freie Bestand ist bereits um Reservierungen vermindert. ' +
+    'Die Fehlmenge berücksichtigt Reservierungen, markierte Lieferantenbestellungen und aktuell freien Bestand. ? steht für fehlende Angaben bei Altbestellungen oder fehlenden Lagerdaten.';
+  const table = reportTable(
+    ['Artikel', 'Größe', 'Offene Bestellmenge', 'Bereits reserviert', 'Aktuell frei auf Lager', 'Beim Lieferanten bestellt', 'Fehlmenge / noch bestellen'],
+    rows.map(row => [
+      row.name, row.size, row.open, format(row.reserved, row.unknownReserved > 0),
+      row.free ?? '–', format(row.supplier, row.unknownSupplier),
+      format(row.toOrder, row.unknownNeed)
+    ]), 'Keine Artikel oder offenen Bestellungen vorhanden.'
+  );
+  byId('totalDemandTable').replaceChildren(table);
+  byId('totalDemand').hidden = false;
+}
+
 function stockInformation(line, order, index, stockProducts, reorderNeeds) {
   const variant = stockVariant(line, stockProducts);
   const available = variant ? 'Aktuell frei verfügbar: ' + (variant.orderOnly ? 0 : variant.stock) + ' Stück' : 'Aktueller Bestand nicht verfügbar';
@@ -815,10 +873,10 @@ function makeReport(orders, from, to) {
   };
 }
 
-function reportTable(headers, rows) {
+function reportTable(headers, rows, emptyText = 'Keine Einträge im gewählten Zeitraum.') {
   const wrapper = el('div', undefined, {className: 'report-table'});
   if (!rows.length) {
-    wrapper.append(el('p', 'Keine Einträge im gewählten Zeitraum.'));
+    wrapper.append(el('p', emptyText));
     return wrapper;
   }
   const table = el('table');
@@ -906,6 +964,8 @@ async function loadOrders() {
   byId('reportOutput').hidden = true;
   archive.hidden = true;
   report.hidden = true;
+  byId('totalDemand').hidden = true;
+  byId('totalDemandTable').replaceChildren();
   list.replaceChildren();
   issuedList.replaceChildren();
   byId('ordersTitle').textContent = manage ? 'Bestellungen verwalten' : 'Meine Bestellungen';
@@ -918,10 +978,12 @@ async function loadOrders() {
     status.textContent = !docs.length ? 'Es gibt noch keine Bestellungen.'
       : manage && pending ? pending + ' neue Bestellung(en)' : '';
     let stockProducts = new Map();
+    let stockLoaded = false;
     if (manage) {
       try {
         const catalog = await collection().get({source: 'server'});
         stockProducts = new Map(catalog.docs.map(doc => [doc.id, doc.data()]));
+        stockLoaded = true;
       } catch (error) {
         console.error('Vereinsshop: Lagerbestand konnte nicht aktualisiert werden', error);
         status.textContent += (status.textContent ? ' · ' : '') + 'Aktuelle Lagerbestände konnten nicht geladen werden.';
@@ -937,6 +999,7 @@ async function loadOrders() {
     byId('issuedSummary').textContent = (manage ? 'Ausgegebene Bestellungen' : 'Erledigte Bestellungen') + ' (' + split.issued.length + ')';
     archive.hidden = false;
     if (manage) {
+      renderTotalDemand(docs, stockProducts, reorderNeeds, stockLoaded);
       if (split.open.length) {
         list.prepend(el('p', 'Der freie Bestand wird für die Bedarfsvorschau auf offene, noch nicht beim Lieferanten bestellte Positionen in Bestellreihenfolge verteilt. Die Vorschau ändert den Lagerbestand nicht.', {className: 'hint'}));
       }
@@ -962,6 +1025,8 @@ async function load() {
   byId('responsibilityStatus').textContent = '';
   byId('responsibility').hidden = true;
   byId('orders').hidden = true;
+  byId('totalDemand').hidden = true;
+  byId('totalDemandTable').replaceChildren();
   byId('issuedArchive').open = false;
   byId('reportOutput').hidden = true;
   orderDataReady = false;
@@ -1029,6 +1094,13 @@ async function resolveScopes(uid, organisation) {
 }
 
 function ensureOrderSections() {
+  if (!byId('totalDemand')) {
+    byId('orderList').insertAdjacentHTML('beforebegin', `<section id="totalDemand" class="card stack" hidden aria-labelledby="totalDemandTitle">
+      <h2 id="totalDemandTitle">Gesamtbedarf und Lagerbestand</h2>
+      <p id="totalDemandStatus" class="hint"></p>
+      <div id="totalDemandTable"></div>
+    </section>`);
+  }
   if (byId('issuedArchive') && byId('orderReport')) return;
   const orders = byId('orders');
   if (!orders) throw Error('Das Bestellmodul fehlt in der geladenen Shopseite.');
