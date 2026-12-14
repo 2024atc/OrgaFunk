@@ -76,12 +76,17 @@ function price(cents) {
 }
 
 function delivery(variant, quantity) {
-  if (variant.orderOnly) return 'Nur auf Bestellung · voraussichtlich ' + variant.delivery;
-  const fromStock = Math.min(variant.stock, quantity);
-  const toOrder = quantity - fromStock;
-  const stockLabel = fromStock ? fromStock + ' auf Lager' : '';
-  const orderLabel = toOrder ? toOrder + (toOrder === 1 ? ' muss' : ' müssen') + ' bestellt werden · voraussichtlich ' + variant.delivery : '';
-  return [stockLabel, orderLabel].filter(Boolean).join(' · ');
+  const lead = variant.delivery?.trim();
+  const estimate = lead && !/^0+(?:[.,]0+)?$/.test(lead) ? ' · voraussichtlich ' + lead : '';
+  if (variant.orderOnly) return 'Nur auf Bestellung' + estimate;
+  const stock = variant.stock + ' auf Lager';
+  if (!quantity) return stock;
+  const remaining = Math.max(0, variant.stock - quantity);
+  const toOrder = Math.max(0, quantity - variant.stock);
+  const shortfall = toOrder
+    ? ' · ' + toOrder + (toOrder === 1 ? ' muss' : ' müssen') + ' bestellt werden' + estimate
+    : '';
+  return stock + ' · Rest nach Auswahl ' + remaining + shortfall;
 }
 
 function cartKey() {
@@ -136,8 +141,10 @@ function renderCart() {
     };
     item.append(el('strong', product.name + ' · ' + line.size));
     if (line.note) item.append(el('p', line.note));
+    const totalForSize = cart.reduce((sum, item) => item.productId === line.productId && item.size === line.size
+      ? sum + item.quantity : sum, 0);
     item.append(
-      el('small', delivery(variant, line.quantity)),
+      el('small', delivery(variant, totalForSize)),
       el('p', line.quantity + ' × ' + price(product.priceCents) + ' = ' + price(cents)),
       field('Menge', amount), action('Entfernen', () => {
         if (submittingOrder) return;
@@ -187,8 +194,7 @@ function renderProduct(product) {
     const update = () => {
       const variant = data.variants.find(item => item.size === size.value);
       const count = quantity.checkValidity() ? quantity.valueAsNumber : 0;
-      stock.textContent = variant.orderOnly ? delivery(variant, count)
-        : variant.stock + ' verfügbar' + (count ? ' · ' + delivery(variant, count) : '');
+      stock.textContent = delivery(variant, count);
     };
     size.onchange = update;
     quantity.oninput = update;
@@ -485,6 +491,46 @@ function buildOrderLines() {
   });
 }
 
+function reserveProduct(data, lines) {
+  if (!data?.active) throw Error('Ein Artikel ist nicht mehr verfügbar. Bitte lade den Shop neu.');
+  const quantities = new Map();
+  for (const line of lines) {
+    const variant = data.variants[line.variantIndex];
+    if (!variant || variant.size !== line.size || data.name !== line.name
+      || data.priceCents !== line.priceCents || (line.note && !data.noteLabel)) {
+      throw Error('Ein Artikel wurde geändert. Bitte lade den Shop neu und prüfe deinen Warenkorb.');
+    }
+    quantities.set(line.variantIndex, (quantities.get(line.variantIndex) || 0) + line.quantity);
+  }
+  return data.variants.map((variant, index) => {
+    const quantity = quantities.get(index);
+    return quantity && !variant.orderOnly
+      ? {...variant, stock: Math.max(0, variant.stock - quantity)}
+      : variant;
+  });
+}
+
+async function commitOrder(order, buyerUid, buyerName, lines) {
+  const scope = order.parent.parent;
+  const productsToReserve = new Map();
+  for (const line of lines) {
+    if (!productsToReserve.has(line.productId)) productsToReserve.set(line.productId, []);
+    productsToReserve.get(line.productId).push(line);
+  }
+  await db.runTransaction(async transaction => {
+    const products = await Promise.all([...productsToReserve].map(async ([id, productLines]) => {
+      const ref = scope.collection('artikel').doc(id);
+      const snapshot = await transaction.get(ref);
+      return {ref, variants: reserveProduct(snapshot.data(), productLines)};
+    }));
+    const timestamp = firebase.firestore.FieldValue.serverTimestamp();
+    for (const product of products) {
+      transaction.update(product.ref, {variants: product.variants, updatedAt: timestamp, reservationOrder: order.id});
+    }
+    transaction.set(order, {buyerUid, buyerName, lines, status: 'new', createdAt: timestamp});
+  });
+}
+
 async function placeOrder() {
   if (submittingOrder || !responsibleUid || !cart.length) return;
   const version = viewVersion;
@@ -508,8 +554,7 @@ async function placeOrder() {
     const buyerName = typeof name === 'string' && name.length > 0 && name.length <= 80 ? name : 'Mitglied';
     if (version !== viewVersion || uid !== auth.currentUser?.uid) return;
     try {
-      await order.set({buyerUid: uid, buyerName, lines, status: 'new',
-        createdAt: firebase.firestore.FieldValue.serverTimestamp()});
+      await commitOrder(order, uid, buyerName, lines);
     } catch (error) {
       const existing = await order.get({source: 'server'}).catch(() => null);
       if (!existing?.exists || existing.data().buyerUid !== uid) throw error;
@@ -517,10 +562,10 @@ async function placeOrder() {
     sessionStorage.removeItem(retryKey);
     if (sessionStorage.getItem(currentCartKey) === storedCart) sessionStorage.removeItem(currentCartKey);
     if (version === viewVersion) {
-      cart = readCart();
-      renderCart();
-      message.textContent = 'Bestellung abgeschickt. Du findest sie unten in der Bestellübersicht.';
-      await loadOrders();
+      await load();
+      if (userId === uid && cartKey() === currentCartKey) {
+        message.textContent = 'Bestellung abgeschickt. Du findest sie unten in der Bestellübersicht.';
+      }
     }
   } catch (error) {
     if (version === viewVersion) message.textContent = 'Bestellung konnte nicht bestätigt werden. Prüfe Preis und Verfügbarkeit, bevor du es erneut versuchst.';
