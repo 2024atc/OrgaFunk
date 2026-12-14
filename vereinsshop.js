@@ -512,24 +512,39 @@ function reserveProduct(data, lines) {
   });
 }
 
+function allocateOrderLines(data, lines) {
+  const remaining = data.variants.map(variant => variant.orderOnly ? 0 : variant.stock);
+  return lines.map(line => {
+    const reservedQuantity = Math.min(remaining[line.variantIndex], line.quantity);
+    remaining[line.variantIndex] -= reservedQuantity;
+    return {...line, reservedQuantity};
+  });
+}
+
 async function commitOrder(order, buyerUid, buyerName, lines) {
   const scope = order.parent.parent;
   const productsToReserve = new Map();
-  for (const line of lines) {
+  for (const [index, line] of lines.entries()) {
     if (!productsToReserve.has(line.productId)) productsToReserve.set(line.productId, []);
-    productsToReserve.get(line.productId).push(line);
+    productsToReserve.get(line.productId).push({index, line});
   }
   await db.runTransaction(async transaction => {
-    const products = await Promise.all([...productsToReserve].map(async ([id, productLines]) => {
+    const enrichedLines = [...lines];
+    const products = await Promise.all([...productsToReserve].map(async ([id, entries]) => {
       const ref = scope.collection('artikel').doc(id);
       const snapshot = await transaction.get(ref);
-      return {ref, variants: reserveProduct(snapshot.data(), productLines)};
+      const data = snapshot.data();
+      const productLines = entries.map(entry => entry.line);
+      const variants = reserveProduct(data, productLines);
+      const allocated = allocateOrderLines(data, productLines);
+      entries.forEach((entry, index) => { enrichedLines[entry.index] = allocated[index]; });
+      return {ref, variants};
     }));
     const timestamp = firebase.firestore.FieldValue.serverTimestamp();
     for (const product of products) {
       transaction.update(product.ref, {variants: product.variants, updatedAt: timestamp, reservationOrder: order.id});
     }
-    transaction.set(order, {buyerUid, buyerName, lines, status: 'new', createdAt: timestamp});
+    transaction.set(order, {buyerUid, buyerName, lines: enrichedLines, status: 'new', createdAt: timestamp});
   });
 }
 
@@ -608,16 +623,87 @@ function orderUpdate(order, status, recipient, paid, timestamp) {
   return data;
 }
 
-function renderOrder(doc, manage) {
+function reservedForLine(order, index) {
+  const line = order.lines[index];
+  const reserved = line.reservedQuantity ?? order.legacyReserved?.[index];
+  return Number.isInteger(reserved) && reserved >= 0 && reserved <= line.quantity ? reserved : null;
+}
+
+function stockVariant(line, stockProducts) {
+  return stockProducts.get(line.productId)?.variants?.find(item => item.size === line.size);
+}
+
+function stockKey(line) {
+  return JSON.stringify([line.productId, line.size]);
+}
+
+function calculateReorderNeeds(docs, stockProducts) {
+  const available = new Map();
+  const uncertain = new Set();
+  const result = new Map();
+  const pending = docs.filter(doc => doc.data().status === 'new').slice().reverse();
+  for (const doc of pending) {
+    const order = doc.data();
+    order.lines.forEach((line, index) => {
+      if (reservedForLine(order, index) === null) uncertain.add(stockKey(line));
+    });
+  }
+  for (const doc of pending) {
+    const order = doc.data();
+    result.set(doc.id, order.lines.map((line, index) => {
+      const reserved = reservedForLine(order, index);
+      if (reserved === null) return null;
+      const missing = line.quantity - reserved;
+      if (!missing) return 0;
+      const variant = stockVariant(line, stockProducts);
+      const key = stockKey(line);
+      if (!variant || uncertain.has(key)) return null;
+      if (!available.has(key)) available.set(key, variant.orderOnly ? 0 : variant.stock);
+      const covered = Math.min(missing, available.get(key));
+      available.set(key, available.get(key) - covered);
+      return missing - covered;
+    }));
+  }
+  return result;
+}
+
+function stockInformation(line, order, index, stockProducts, reorderNeeds) {
+  const variant = stockVariant(line, stockProducts);
+  const available = variant ? 'Aktuell frei verfügbar: ' + (variant.orderOnly ? 0 : variant.stock) + ' Stück' : 'Aktueller Bestand nicht verfügbar';
+  const reserved = reservedForLine(order, index);
+  if (reserved === null) return available + ' · Lagerzuteilung bei dieser älteren Bestellung nicht erfasst';
+  const shortage = line.quantity - reserved;
+  const base = available + ' · Bei Bestellung reserviert: ' + reserved + ' Stück · Ursprünglicher Nachbestellbedarf: ' + shortage + ' Stück';
+  if (order.status === 'ordered') return base + ' · Lieferantenbestellung markiert';
+  const needed = reorderNeeds[index];
+  return base + (needed === null || needed === undefined
+    ? ' · Aktueller Nachbestellbedarf nicht sicher bestimmbar'
+    : ' · Noch nachzubestellen: ' + needed + ' Stück');
+}
+
+function renderOrder(doc, manage, stockProducts = new Map(), reorderNeeds = []) {
   const order = doc.data();
   const version = viewVersion;
   const card = el('article', undefined, {className: 'card stack'});
   const date = orderDate(order.createdAt);
   card.append(el('h3', orderStatuses[order.status]), el('p', [manage ? order.buyerName : '', date].filter(Boolean).join(' · ')));
   const list = el('ul');
-  for (const line of order.lines) {
+  const legacyInputs = new Map();
+  for (const [index, line] of order.lines.entries()) {
     const detail = line.quantity + ' × ' + line.name + ' · ' + line.size + ' · ' + price(line.priceCents) + ' je Stück';
-    list.append(el('li', line.note ? detail + ' · Hinweis: ' + line.note : detail));
+    const item = el('li', line.note ? detail + ' · Hinweis: ' + line.note : detail);
+    if (manage && order.status !== 'issued') {
+      item.append(el('p', stockInformation(line, order, index, stockProducts, reorderNeeds), {className: 'hint'}));
+      if (!Number.isInteger(line.reservedQuantity)) {
+        const existing = reservedForLine(order, index);
+        const input = el('input', undefined, {type: 'number', min: '0', max: String(line.quantity),
+          step: '1', value: existing === null ? '' : String(existing), className: 'quantity'});
+        legacyInputs.set(index, input);
+        item.append(field('Bei dieser Altbestellung bereits reservierte Stückzahl nachtragen', input),
+          el('p', 'Nur zur Bedarfsermittlung. Der aktuelle Lagerbestand wird dadurch nicht geändert.', {className: 'hint'}));
+      }
+    }
+    list.append(item);
   }
   card.append(list, el('strong', 'Gesamt ' + price(orderTotal(order))),
     el('p', order.paid === true ? 'Bezahlt' : 'Zahlung offen'));
@@ -645,16 +731,26 @@ function renderOrder(doc, manage) {
       return;
     }
     if (state === 'issued' && order.status !== 'issued' && !confirm('Die Ausgabe aller Positionen bestätigen?')) return;
-    const controls = [recipient, paid, ...buttons.children];
+    const legacyReserved = order.lines.map((line, index) => {
+      const input = legacyInputs.get(index);
+      return input ? (input.value === '' ? null : input.valueAsNumber) : order.legacyReserved?.[index] ?? null;
+    });
+    if (legacyReserved.some((value, index) => value !== null && (!Number.isInteger(value) || value < 0 || value > order.lines[index].quantity))) {
+      message.textContent = 'Bitte gib eine gültige bereits reservierte Stückzahl ein.';
+      return;
+    }
+    const controls = [recipient, paid, ...legacyInputs.values(), ...buttons.children];
     controls.forEach(control => { control.disabled = true; });
     try {
       await db.runTransaction(async transaction => {
         const latest = await transaction.get(doc.ref);
         const data = latest.data();
         if (!latest.exists || data.status !== order.status || data.issuedTo !== order.issuedTo
-          || data.paid !== order.paid) throw Error('Bestellung wurde zwischenzeitlich geändert.');
-        transaction.update(doc.ref, orderUpdate(data, state, recipient.value, paid.checked,
-          firebase.firestore.FieldValue.serverTimestamp()));
+          || data.paid !== order.paid || JSON.stringify(data.legacyReserved) !== JSON.stringify(order.legacyReserved))
+          throw Error('Bestellung wurde zwischenzeitlich geändert.');
+        const update = orderUpdate(data, state, recipient.value, paid.checked, firebase.firestore.FieldValue.serverTimestamp());
+        if (legacyInputs.size) update.legacyReserved = legacyReserved;
+        transaction.update(doc.ref, update);
       });
       if (version === viewVersion) await loadOrders();
     } catch (error) {
@@ -821,14 +917,29 @@ async function loadOrders() {
     const pending = docs.filter(doc => doc.data().status === 'new').length;
     status.textContent = !docs.length ? 'Es gibt noch keine Bestellungen.'
       : manage && pending ? pending + ' neue Bestellung(en)' : '';
+    let stockProducts = new Map();
     if (manage) {
-      const split = splitOrders(docs.map(doc => ({status: doc.data().status, doc})));
-      list.replaceChildren(...split.open.map(item => renderOrder(item.doc, manage)));
-      if (!split.open.length) list.append(el('p', 'Keine offenen Bestellungen.'));
-      issuedList.replaceChildren(...split.issued.map(item => renderOrder(item.doc, manage)));
-      if (!split.issued.length) issuedList.append(el('p', 'Keine ausgegebenen Bestellungen.'));
-      byId('issuedSummary').textContent = 'Ausgegebene Bestellungen (' + split.issued.length + ')';
-      archive.hidden = false;
+      try {
+        const catalog = await collection().get({source: 'server'});
+        stockProducts = new Map(catalog.docs.map(doc => [doc.id, doc.data()]));
+      } catch (error) {
+        console.error('Vereinsshop: Lagerbestand konnte nicht aktualisiert werden', error);
+        status.textContent += (status.textContent ? ' · ' : '') + 'Aktuelle Lagerbestände konnten nicht geladen werden.';
+      }
+      if (!current()) return;
+    }
+    const split = splitOrders(docs.map(doc => ({status: doc.data().status, doc})));
+    const reorderNeeds = manage ? calculateReorderNeeds(docs, stockProducts) : new Map();
+    list.replaceChildren(...split.open.map(item => renderOrder(item.doc, manage, stockProducts, reorderNeeds.get(item.doc.id))));
+    if (!split.open.length) list.append(el('p', 'Keine offenen Bestellungen.'));
+    issuedList.replaceChildren(...split.issued.map(item => renderOrder(item.doc, manage)));
+    if (!split.issued.length) issuedList.append(el('p', 'Keine erledigten Bestellungen.'));
+    byId('issuedSummary').textContent = (manage ? 'Ausgegebene Bestellungen' : 'Erledigte Bestellungen') + ' (' + split.issued.length + ')';
+    archive.hidden = false;
+    if (manage) {
+      if (split.open.length) {
+        list.prepend(el('p', 'Der freie Bestand wird für die Bedarfsvorschau auf offene, noch nicht beim Lieferanten bestellte Positionen in Bestellreihenfolge verteilt. Die Vorschau ändert den Lagerbestand nicht.', {className: 'hint'}));
+      }
       orderData = docs.map(doc => doc.data());
       orderDataReady = true;
       report.hidden = false;
@@ -836,9 +947,8 @@ async function loadOrders() {
       if (!byId('reportFrom').value) byId('reportFrom').value = today.slice(0, 8) + '01';
       if (!byId('reportTo').value) byId('reportTo').value = today;
       if (refreshReport) renderReport();
-    } else {
-      list.replaceChildren(...docs.map(doc => renderOrder(doc, manage)));
     }
+
   } catch (error) {
     if (current()) showLoadError(status, 'Bestellungen konnten nicht geladen werden', error);
   }
